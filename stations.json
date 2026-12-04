@@ -19,59 +19,9 @@
   ],
   "stations": [
     {
-      "name": "Тест-новости",
-      "uri": "http://ice1.somafm.com/groovesalad-128-mp3",
-      "category": "news"
-    },
-    {
-      "name": "Тест-классика",
-      "uri": "http://89.223.45.5:8000/geny-flac",
-      "category": ""
-    },
-    {
-      "name": "Radio Club 80 — Movie Sound FLAC (саундтреки, FLAC)",
-      "uri": "https://stream.radioclub80.cl:8072/peliculas80.flac",
-      "category": "quarantine"
-    },
-    {
-      "name": "Radio Paradise — World/Etc Mix (FLAC)",
-      "uri": "https://stream.radioparadise.com/world-etc-flac",
-      "category": ""
-    },
-    {
-      "name": "Радио Jazz (128 kbps MP3)",
-      "uri": "http://jazz128.streamr.ru/",
-      "category": ""
-    },
-    {
       "name": "Radio Paradise — Global (FLAC)",
       "uri": "http://stream.radioparadise.com/global-flac",
       "category": ""
-    },
-    {
-      "name": "Radio SHAMAN — Eurodance 90s FLAC (евродэнс 90-х, FLAC)",
-      "uri": "http://radioshaman.ru:8000/eurodance_flac.ogg",
-      "category": "quarantine"
-    },
-    {
-      "name": "Radio SHAMAN — Русские хиты FLAC (русские хиты 1995–2006, FLAC ~700 kbps)",
-      "uri": "http://radioshaman.ru:8000/shaman_flac.ogg",
-      "category": "quarantine"
-    },
-    {
-      "name": "Pi ano — Piano FLAC (фортепианная музыка, FLAC)",
-      "uri": "http://stream.p-node.org/piano.flac",
-      "category": "quarantine"
-    },
-    {
-      "name": "Flacall Radio Summer (Лето) (латино/хип-хоп, FLAC 1200 kbps)",
-      "uri": "http://flacradio.ru:1110/stream",
-      "category": "quarantine"
-    },
-    {
-      "name": "Flacall Radio — 8 Марта (женское радио, FLAC 1200 kbps)",
-      "uri": "http://flacradio.ru:1140/stream",
-      "category": "quarantine"
     }
   ],
   "map": {},
@@ -98,7 +48,6 @@
     "cat_85df6a8ce33a25757035373247428e28": "RadioMir.png",
     "cat_a3bd0bf1a1e9622f4c2f54fd428104b9": "RadioZvezda.png",
     "cat_b95ea70a9fee20187a9d77204d1b02c1": "Studio21.png",
-    "cat_402c69516e961cb4b009f497df409c92": "RadioJazz.png",
     "cat_5c27f61dc728c19122c2a6c0b14dab33": "RadioDacha.png",
     "cat_9e39255afe368ac252b77fcd98df3ba7": "RadioOrfey.png",
     "cat_5cc227000c6b62ad1a8c4c1430c4fe53": "RoyalRadio.png",
@@ -118,13 +67,10 @@
     "cat_0fddb47518acb9183cd0fe4accf43896": "SRNota.png",
     "cat_28742bfc6d84ee3df46950d61973246d": "SRJazz.png",
     "cat_8c6793620b7a3b5019aa5624ee51f177": "SRIndigo.png",
-    "cat_86fcfc3818573e4b77e6472ced2e8ad0": "SRGeny.png",
     "cat_591072c5b47c8201358f2bdab3d614ee": "SRProgressiv.png",
     "cat_32ad435cae0c92aaef83aa8458ec086c": "SRNext.png",
     "cat_682e07359791caaa21a70b6e03381501": "SRZed.png",
     "cat_75323caae4436651de32b8dc6283d978": "SRTerra.png",
-    "cat_fcbda19a20dc5b3ce2aee28e2ebdfebf": "RPGlobal.png",
-    "cat_c887ac1dda96bb7d6b992ea354f3b119": "RPWorld.png",
     "cat_d29e8d71f87cdcf47d4590dd27069751": "RPRock.png",
     "cat_89ea9f91acf856c569be14076079a7c7": "RPMain.png",
     "cat_f7f1588bd392116b39a1c4216e0971f5": "RPMellow.png",
@@ -135,12 +81,18 @@
     "cat_5c85585037769926695e068a87dab139": "Frequence3.png",
     "cat_e4d9951204a80d884c0672e3a9daa65d": "RadioSputnukNL.png",
     "cat_170adccc15e48d3be080f65fd8c158ab": "IntenseRadio.png",
-    "cat_c63b86ed82fa3d3f15f80d2e342cdf0b": "NaimRadio.png"
+    "cat_c63b86ed82fa3d3f15f80d2e342cdf0b": "NaimRadio.png",
+    "cat_9882a349eece496589600af4203293a4": "RadioCalico.png",
+    "cat_86fcfc3818573e4b77e6472ced2e8ad0": "SRGeny.png",
+    "cat_fcbda19a20dc5b3ce2aee28e2ebdfebf": "RPGlobal.png",
+    "cat_c887ac1dda96bb7d6b992ea354f3b119": "RPWorld.png",
+    "cat_402c69516e961cb4b009f497df409c92": "RadioJazz.png"
   },
   "catImages": {
     "news": "News.png",
     "cmx4rqhqsl2": "OnAir.png",
     "cmx4ql0lloz": "HiRes.png",
-    "quarantine": "0.png"
-  }
+    "quarantine": "Isolator.png"
+  },
+  "pendingDelete": {}
 }

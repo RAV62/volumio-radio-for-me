@@ -8,6 +8,12 @@
 // Сортировка категорий — по алфавиту, ИЗОЛЯТОР всегда в конце списка
 // (перед служебными «Без категории» и «Все станции»).
 // Проверка версии: grep -c "radio-for-me v1.4" index.js должно давать 2
+// v1.6.3: удаление отмеченных станций (псевдопункт в «Назначении категорий»),
+// сортировка списков, переименования секций экспорта/восстановления (в рантайме)
+// v1.6.4: секция «Удаление отмеченных» убрана, вместо неё — выключатель
+// «Подтверждаю удаление» в «Назначении категорий» (двухшаговое подтверждение)
+// v1.6.5: исправлен поиск помеченных станций — ключи меток приведены к виду
+// «cat_<hash>» (encodeId); старые метки мигрируют при первом сохранении
 
 'use strict';
 
@@ -283,6 +289,14 @@ RadioForMe.prototype.getUIConfig = function () {
 		uiconf.sections[0].content[1].value = this.config.merge_mode === true;
 		uiconf.sections[2].content[0].value = this.config.export_url || EXPORT_URL;
 		uiconf.sections[2].content[1].value = this.config.archive_url || ARCHIVE_URL;
+		// v1.6: ссылка на плейлист M3U — только для чтения
+		uiconf.sections[2].content.push({
+			id: 'export_m3u_url',
+			type: 'text',
+			element: 'text',
+			label: 'Плейлист M3U (стандартный формат с категориями)',
+			description: M3U_URL
+		});
 	}
 
 	const data = this.loadData();
@@ -417,11 +431,35 @@ RadioForMe.prototype.getUIConfig = function () {
 				description: 'Станций пока нет. Добавьте их в разделе «Мои веб-радио» через «+».'
 			});
 		} else {
-			stations.forEach(function (s) {
+			// v1.6.3: сортировка строк — по категории (алфавит), внутри категории — по названию;
+			// «Без категории» — в конце списка
+			const catLabelOf = function (st) {
+				const c = self.categoryOf(st.uri, data) || 'unsorted';
+				if (c === 'unsorted') return 'Без категории';
+				if (c === QUARANTINE_CAT_ID) return QUARANTINE_CAT;
+				const cat = data.categories.filter(function (x) { return x.id === c; })[0];
+				return cat ? cat.label : c;
+			};
+			stations.slice().sort(function (a, b) {
+				const ca = catLabelOf(a);
+				const cb = catLabelOf(b);
+				const ga = ca === 'Без категории' ? 1 : 0;
+				const gb = cb === 'Без категории' ? 1 : 0;
+				if (ga !== gb) return ga - gb;
+				const cc = self.cmpRu(ca, cb);
+				if (cc !== 0) return cc;
+				return self.cmpRu(a.name, b.name);
+			}).forEach(function (s) {
 				const options = [{ value: 'unsorted', label: 'Без категории' }];
 				data.categories.forEach(function (c) {
 					options.push({ value: c.id, label: c.label });
 				});
+				// v1.6.3: категории в выпадающем списке — по алфавиту (ИЗОЛЯТОР в конце)
+				const rest = options.splice(1, options.length - 1);
+				rest.sort(function (a, b) { return self.cmpRu(a.label, b.label); });
+				options.push.apply(options, rest);
+				// v1.6.3: псевдопункт удаления — пометка станции, удаляет кнопка секции ниже
+				options.push({ value: '__delete__', label: '🗑 Удалить станцию' });
 
 				let current = self.categoryOf(s.uri, data) || 'unsorted';
 				let knownLabel = 'Без категории';
@@ -429,6 +467,11 @@ RadioForMe.prototype.getUIConfig = function () {
 				if (current !== 'unsorted' && knownLabel === 'Без категории') current = 'unsorted';
 
 				const fid = self.encodeId(s.uri);
+				// v1.6.3: помеченная к удалению станция показывает псевдопункт
+				if (data.pendingDelete && data.pendingDelete[fid]) {
+					current = '__delete__';
+					knownLabel = '🗑 Удалить станцию';
+				}
 				sec.content.push({
 					id: fid,
 					type: 'select',
@@ -440,6 +483,17 @@ RadioForMe.prototype.getUIConfig = function () {
 				sec.saveButton.data.push(fid);
 			});
 		}
+
+		// v1.6.4: выключатель подтверждения удаления — виден всегда, по умолчанию выключен
+		sec.content.push({
+			id: 'rl_del_confirm',
+			type: 'switch',
+			element: 'switch',
+			label: 'Подтверждаю удаление',
+			description: 'Пометите станции пунктом «🗑 Удалить станцию» и нажмите «Сохранить». Затем включите этот выключатель и нажмите «Сохранить» ещё раз в течение минуты — помеченные станции будут удалены. После удаления выключите его.',
+			value: false
+		});
+		sec.saveButton.data.push('rl_del_confirm');
 
 		uiconf.sections.push(sec);
 
@@ -461,7 +515,8 @@ RadioForMe.prototype.getUIConfig = function () {
 				onSave: { type: 'controller', endpoint: 'music_service/radio-for-me', method: 'saveLogos' },
 				saveButton: { label: 'Сохранить', data: [] }
 			};
-			stations.forEach(function (s) {
+			// v1.6.3: список логотипов отсортирован по названию станции
+			stations.slice().sort(function (a, b) { return self.cmpRu(a.name, b.name); }).forEach(function (s) {
 				const fid = 'rl_logo_' + self.encodeId(s.uri);
 				const cur = String((data.logos && data.logos[fid.slice(8)]) || '');
 				let curLabel = '— без логотипа —';
@@ -574,6 +629,35 @@ RadioForMe.prototype.getUIConfig = function () {
 			};
 			uiconf.sections.push(dsec);
 		}
+
+		// v1.6.3: названия секций и кнопок задаём в рантайме — UIConfig.json не трогаем
+		try {
+			uiconf.sections.forEach(function (secR) {
+				if (!secR) return;
+				let blob = '';
+				try { blob = JSON.stringify(secR); } catch (e) {}
+				if (blob.indexOf('exportList') !== -1) {
+					secR.label = 'Экспортировать Play-List и Backup';
+					secR.description = 'Создаёт плейлист M3U, JSON-выгрузку и ZIP-архив: станции «МОИ РАДИО», категории, логотипы, резервы и настройки. Ссылки на файлы — в полях ниже, их можно открыть и сохранить.';
+					(secR.content || []).forEach(function (it) {
+						if (it && it.element === 'button') {
+							it.value = 'Экспорт';
+							if ('label' in it) it.label = 'Экспорт';
+						}
+					});
+				}
+				if (blob.indexOf('restoreLibrary') !== -1) {
+					secR.label = 'Восстановить из архива на USB носителе';
+					secR.description = 'Возвращает снимок библиотеки из ZIP-архива экспорта: станции «МОИ РАДИО», категории, логотипы, резервы и настройки. Положите архив radio-images-backup.zip на флешку или в /home/volumio.';
+					(secR.content || []).forEach(function (it) {
+						if (it && it.element === 'button') {
+							it.value = 'Восстановить';
+							if ('label' in it) it.label = 'Восстановить';
+						}
+					});
+				}
+			});
+		} catch (eRen) {}
 		defer.resolve(uiconf);
 	}).fail(function () {
 		defer.resolve(uiconf);
@@ -746,15 +830,67 @@ RadioForMe.prototype.saveCategories = function (data) {
 		} catch (e) {}
 
 		let applied = 0;
+		let marked = 0;
+		let unmarked = 0;
+		// v1.6.4: метки «🗑 Удалить станцию» идут в stations.json (pendingDelete,
+		// со временем первой пометки); в config.json они не попадают
+		const sd = self.loadData();
+		sd.pendingDelete = (sd.pendingDelete && typeof sd.pendingDelete === 'object') ? sd.pendingDelete : {};
+		// v1.6.5: старые метки могли храниться под «голым» хэшем (без cat_) —
+		// переводим их на полный ключ, чтобы совпадали с encodeId(uri)
+		Object.keys(sd.pendingDelete).forEach(function (pk) {
+			if (String(pk).indexOf('cat_') !== 0) {
+				sd.pendingDelete['cat_' + pk] = sd.pendingDelete[pk];
+				delete sd.pendingDelete[pk];
+			}
+		});
+		const confirmOn = (data && data.rl_del_confirm !== undefined) ? !!self.plainValue(data.rl_del_confirm) : false;
+		const nowTs = Date.now();
 		Object.keys(data).forEach(function (k) {
 			if (String(k).indexOf('cat_') !== 0) return;
+			const enc = String(k); // v1.6.5: полный ключ «cat_<hash>» — совпадает с encodeId(uri)
+			const val = String(self.plainValue(data[k]) || '').trim();
+			if (val === '__delete__') {
+				if (typeof sd.pendingDelete[enc] !== 'number') sd.pendingDelete[enc] = nowTs;
+				marked++;
+				return;
+			}
+			if (sd.pendingDelete[enc]) { delete sd.pendingDelete[enc]; unmarked++; }
 			cfg[k] = self.plainValue(data[k]);
 			applied++;
 		});
+		if (marked || unmarked) {
+			fs.writeFileSync(STATIONS_FILE, JSON.stringify(sd, null, 2) + '\n');
+		}
 
 		fs.writeFileSync(f, JSON.stringify(cfg, null, 2));
-		self.logger.info('[radio-for-me] сохранено назначений: ' + applied);
-		self.toast('success', 'Категории сохранены. Откройте настройки плагина заново, чтобы увидеть счётчики');
+		self.logger.info('[radio-for-me] сохранено назначений: ' + applied + ', помечено к удалению: ' + marked + ', снято меток: ' + unmarked + ', подтверждение: ' + (confirmOn ? 'вкл' : 'выкл'));
+		if (confirmOn) {
+			// v1.6.4: выключатель включён — работает подтверждение удаления
+			const pend = sd.pendingDelete;
+			const encs = Object.keys(pend);
+			if (!encs.length) {
+				self.toast('info', 'Выключатель «Подтверждаю удаление» включён, но помеченных станций нет — выключите его');
+			} else {
+				const stale = encs.filter(function (e) {
+					return typeof pend[e] !== 'number' || nowTs - pend[e] > 60000;
+				});
+				if (stale.length === encs.length) {
+					// пометки старше минуты: перезапоминаем, удаление — на следующем нажатии
+					encs.forEach(function (e) { pend[e] = nowTs; });
+					fs.writeFileSync(STATIONS_FILE, JSON.stringify(sd, null, 2) + '\n');
+					self.toast('info', 'Пометки сделаны больше минуты назад. Нажмите «Сохранить» ещё раз для подтверждения удаления');
+				} else {
+					self.deleteMarkedSave({ encs: encs });
+				}
+			}
+		} else if (marked) {
+			self.toast('info', 'Категории сохранены. К удалению помечено: ' + marked + ' ' + self.stationWord(marked) + ' — включите «Подтверждаю удаление» и нажмите «Сохранить»');
+		} else if (unmarked) {
+			self.toast('success', 'Категории сохранены. Сняты пометки к удалению: ' + unmarked);
+		} else {
+			self.toast('success', 'Категории сохранены. Откройте настройки плагина заново, чтобы увидеть счётчики');
+		}
 		defer.resolve({});
 	} catch (e) {
 		this.logger.error('[radio-for-me] saveCategories: ' + e.stack);
@@ -829,6 +965,96 @@ RadioForMe.prototype.purgeStationData = function (uris) {
 	}
 };
 
+// Удаление отмеченных станций (v1.6.4): вызывается из saveCategories,
+// когда включён выключатель «Подтверждаю удаление» и пометки свежие.
+// payload {encs: [код uri, ...]}. Удаление штатное: removeMyWebRadio +
+// purgeStationData, метки после удаления снимаются.
+RadioForMe.prototype.deleteMarkedSave = function (payload) {
+	const self = this;
+	const defer = libQ.defer();
+	try {
+		const want = {};
+		let count = 0;
+		if (payload && payload.encs && typeof payload.encs.forEach === 'function') {
+			payload.encs.forEach(function (e) {
+				const enc = String(e || '').trim();
+				if (enc) { want[enc] = true; count++; }
+			});
+		}
+		if (!count) { defer.resolve({}); return defer.promise; }
+		self.getNativeStations().then(function (stations) {
+			try {
+				const targets = [];
+				(stations || []).forEach(function (s) {
+					if (!s) return;
+					if (want[self.encodeId(s.uri)] || want[self.encodeId(s.uri).slice(4)]) targets.push(s); // v1.6.5
+				});
+				if (!targets.length) {
+					// подчистка зависших меток: станция уже удалена вне настроек
+					try {
+						const sd2 = self.loadData();
+						if (sd2.pendingDelete && typeof sd2.pendingDelete === 'object') {
+							const live = {};
+							(stations || []).forEach(function (s) { live[self.encodeId(s.uri)] = true; });
+							let pruned = 0;
+							Object.keys(sd2.pendingDelete).forEach(function (enc) {
+								if (!live[enc] && !live['cat_' + enc]) { delete sd2.pendingDelete[enc]; pruned++; } // v1.6.5
+							});
+							if (pruned) fs.writeFileSync(STATIONS_FILE, JSON.stringify(sd2, null, 2) + '\n');
+						}
+					} catch (e) {}
+					self.toast('info', 'Помеченные станции не найдены — метки сняты');
+					defer.resolve({});
+					return;
+				}
+				let i = 0;
+				const next = function () {
+					if (i >= targets.length) {
+						try {
+							const sd2 = self.loadData();
+							if (sd2.pendingDelete && typeof sd2.pendingDelete === 'object') {
+								sd2.pendingDelete = {};
+								fs.writeFileSync(STATIONS_FILE, JSON.stringify(sd2, null, 2) + '\n');
+							}
+						} catch (e) {}
+						self.toast('success', 'Удалено станций: ' + targets.length + '. Выключите «Подтверждаю удаление» и переоткройте настройки (F5)');
+						defer.resolve({});
+						return;
+					}
+					const st = targets[i++];
+					let p = null;
+					try {
+						p = self.commandRouter.executeOnPlugin('music_service', 'webradio', 'removeMyWebRadio', { name: st.name });
+					} catch (e) {
+						self.logger.error('[radio-for-me] removeMyWebRadio: ' + e.message);
+					}
+					const doneOne = function () {
+						try { self.purgeStationData([String(st.uri).trim()]); } catch (e) {
+							self.logger.error('[radio-for-me] purgeStationData: ' + e.message);
+						}
+						self.logger.info('[radio-for-me] отмеченная станция удалена: ' + st.name);
+						next();
+					};
+					if (p && typeof p.then === 'function') p.then(doneOne).fail(doneOne);
+					else doneOne();
+				};
+				next();
+			} catch (e) {
+				self.logger.error('[radio-for-me] deleteMarkedSave: ' + e.stack);
+				self.toast('error', 'Ошибка удаления отмеченных');
+				defer.resolve({});
+			}
+		}).fail(function () {
+			defer.resolve({});
+		});
+	} catch (e) {
+		self.logger.error('[radio-for-me] deleteMarkedSave: ' + e.stack);
+		self.toast('error', 'Ошибка удаления отмеченных');
+		defer.reject(e);
+	}
+	return defer.promise;
+};
+
 // Удаление станции: payload {del_st: код uri}. Само удаление делает штатный
 // плагин webradio (removeMyWebRadio) — ровно тем же вызовом, каким штатный
 // интерфейс удаляет станции из «Мои веб-радио». Наша часть — подчистить
@@ -863,6 +1089,14 @@ RadioForMe.prototype.deleteStationSave = function (payload) {
 			}
 			const done = function () {
 				self.purgeStationData([uri]);
+				// v1.6.3: если станция была помечена к удалению — снимаем метку
+				try {
+					const sdD = self.loadData();
+					if (sdD.pendingDelete && sdD.pendingDelete[self.encodeId(uri)]) {
+						delete sdD.pendingDelete[self.encodeId(uri)];
+						fs.writeFileSync(STATIONS_FILE, JSON.stringify(sdD, null, 2) + '\n');
+					}
+				} catch (e) {}
 				self.logger.info('[radio-for-me] станция удалена: ' + name);
 				self.toast('success', 'Станция «' + name + '» удалена. Обновите список (F5)');
 				defer.resolve({});
@@ -931,11 +1165,8 @@ RadioForMe.prototype.sweepOrphans = function (stations) {
 			lab.stations = lab.stations.filter(function (s) {
 				if (!s || !s.uri) return true;
 				const u = String(s.uri).trim();
-				if (s.category === QUARANTINE_CAT_ID) {
-					if (native[u]) return true;
-					removedLab.push(s);
-					return false;
-				}
+				if (s.offList) return true; // v1.5: сохранена при замене списка
+				if (s.category === QUARANTINE_CAT_ID) return true; // v1.5: карантин живёт вне списка намеренно
 				if (native[u] || reserved[u]) return true;
 				removedLab.push(s);
 				return false;
@@ -974,7 +1205,8 @@ RadioForMe.prototype.sweepOrphans = function (stations) {
 			data.stations = data.stations.filter(function (s) {
 				if (!s || !s.uri) return true;
 				const u = String(s.uri).trim();
-				if (s.category === QUARANTINE_CAT) return !!native[u];
+				if (s.offList) return true; // v1.5: сохранена при замене списка
+				if (s.category === QUARANTINE_CAT) return true; // v1.5: карантин не трогаем — как в комментарии
 				if (native[u] || reserved[u]) return true;
 				if (Array.isArray(s.alternates) && s.alternates.some(function (a) {
 					return native[String(a).trim()] || reserved[String(a).trim()];
@@ -1232,6 +1464,8 @@ const LIB_LOGO_BASE = '/albumart?sourceicon=music_service/radio-for-me/images/';
 // Постоянные ссылки на выгрузки (показываем в полях на странице плагина)
 const EXPORT_URL = 'http://volumio.local/albumart?sourceicon=music_service/radio-for-me/export-my-radio.json';
 const ARCHIVE_URL = 'http://volumio.local/albumart?sourceicon=music_service/radio-for-me/radio-images-backup.zip';
+const M3U_FILE = path.join(__dirname, 'export-my-radio.m3u');
+const M3U_URL = 'http://volumio.local/albumart?sourceicon=music_service/radio-for-me/export-my-radio.m3u';
 
 // Места поиска архива, если пользователь не указал путь: домашняя папка и сам плагин.
 // Флешки в /mnt функция restoreLibrary обыщет отдельно — путь к ним заранее не известен
@@ -1436,7 +1670,14 @@ RadioForMe.prototype.savePlaylist = function (data) {
 	const self = this;
 	try {
 		const content = String((data && data.playlist_content) || '').trim();
-		const merge = !!(data && data.merge_mode);
+		// v1.5: страховка — состояние до импорта. Файлы .pre-import
+		// возвращают всё одной командой cp, если импорт пошёл не так
+		try {
+			for (const f of [DATA_FILE, STATIONS_FILE]) {
+				if (fs.existsSync(f)) fs.copyFileSync(f, f + '.pre-import');
+			}
+		} catch (e) {}
+		const merge = (data && data.merge_mode !== undefined) ? !!data.merge_mode : true;
 
 		if (!content) {
 			self.commandRouter.pushToastMessage('error', 'Импорт радио', 'Поле пустое — вставьте список');
@@ -1446,6 +1687,19 @@ RadioForMe.prototype.savePlaylist = function (data) {
 		if (!parsed || !parsed.length) {
 			self.commandRouter.pushToastMessage('error', 'Импорт радио', 'Не удалось распознать ни одной станции');
 			return;
+		}
+		// v1.6: битые категории (символы 0x80–0x9F и 0xFFFD в живом тексте не
+		// встречаются) в базу не попадают. Известная метка — остаётся; иначе
+		// мусорная метка от ИЗОЛЯТОРА сопоставляется по длине (она вдвое
+		// длиннее оригинала); без однозначного совпадения — «Без категории»
+		const knownCats = readDataFile().categories.map(function (c) { return c.label; });
+		for (const it of parsed) {
+			if (!it || !it.category) continue;
+			if (/[\u0080-\u009F\uFFFD]/.test(it.category) && knownCats.indexOf(it.category) === -1) {
+				const half = knownCats.filter(function (k) { return k.length * 2 === it.category.length; });
+				it.category = (half.length === 1) ? half[0] : '';
+				if (!it.category) self.logger.warn('[radio-for-me] импорт: битая категория отброшена, станция — в «Без категории»');
+			}
 		}
 
 		// Записи с флагом quarantine (из старых бэкапов) — сразу в категорию
@@ -1589,6 +1843,27 @@ RadioForMe.prototype.savePlaylist = function (data) {
 				fs.writeFileSync(tmp, JSON.stringify(result, null, 2) + '\n');
 				fs.renameSync(tmp, FAVOURITES_FILE);
 
+				// v1.6: локальные логотипы из нашего M3U (rfm-logo) — в библиотеку
+				try {
+					const labM3u = JSON.parse(fs.readFileSync(STATIONS_FILE, 'utf8'));
+					let logoCh = 0;
+					for (const it of alive) {
+						if (it && it.rfmlogo) {
+							const fM = path.join(IMAGES_DIR, it.rfmlogo);
+							if (fs.existsSync(fM)) {
+								labM3u.logos = labM3u.logos || {};
+								const kM = self.encodeId(it.primary || it.uri);
+								if (labM3u.logos[kM] !== it.rfmlogo) { labM3u.logos[kM] = it.rfmlogo; logoCh++; }
+							}
+						}
+					}
+					if (logoCh) {
+						fs.writeFileSync(STATIONS_FILE + '.bak', JSON.stringify(labM3u, null, 2) + '\n');
+						fs.writeFileSync(STATIONS_FILE, JSON.stringify(labM3u, null, 2) + '\n');
+						self.logger.info('[radio-for-me] привязано локальных логотипов из M3U: ' + logoCh);
+					}
+				} catch (eLogo) {}
+
 				const synced = syncLabor(data);
 				if (synced) self.logger.info('[radio-for-me] библиотека синхронизирована: изменений ' + synced);
 
@@ -1612,6 +1887,18 @@ RadioForMe.prototype.savePlaylist = function (data) {
 				}
 				try {
 					const d2 = readDataFile();
+					// v1.5: при замене списка станции, ушедшие из «МОИ РАДИО»,
+					// сохраняют данные — пометка offList запрещает sweepOrphans
+					// их удалять. Полное удаление — через «Удалить станцию»
+					if (!merge) {
+						const keep = {};
+						for (const s of result) { if (s && s.uri) keep[String(s.uri).trim()] = true; }
+						for (const r of d2.stations) {
+							if (!r || !r.uri) continue;
+							if (keep[String(r.uri).trim()]) { delete r.offList; continue; }
+							if (!r.offList) r.offList = true;
+						}
+					}
 					d2.lastImport = summary + ' (' + new Date().toLocaleString('ru-RU') + ')';
 					writeDataFile(d2);
 				} catch (e) {}
@@ -1880,6 +2167,107 @@ RadioForMe.prototype.removeDuplicates = function () {
 // при восстановлении из бэкапа они вернутся туда же, в ИЗОЛЯТОР.
 // Заодно собирается ZIP: папка images радио-библиотеки плюс stations.json и spb.json.
 
+// ---------- Импорт с носителя (v1.6) ----------
+
+// Ищем плейлисты и экспорты: домашняя папка, папка плагина, /data/INTERNAL
+// и флешки (/mnt, два уровня вглубь). Тип определяем по содержимому —
+// имя файла не важно, albumart.json тоже подойдёт
+RadioForMe.prototype.scanImportFiles = function () {
+	const out = [];
+	const dirs = ['/home/volumio', __dirname, '/data/INTERNAL'];
+	try {
+		for (const d of fs.readdirSync('/mnt')) {
+			const p = path.join('/mnt', d);
+			dirs.push(p);
+			try {
+				for (const f of fs.readdirSync(p)) {
+					const q = path.join(p, f);
+					try { if (fs.statSync(q).isDirectory()) dirs.push(q); } catch (e) {}
+				}
+			} catch (e) {}
+		}
+	} catch (e) {}
+	const skipNames = ['config.json', 'stations.json', 'stations-data.json', 'spb.json', 'uiconfig.json', 'package.json'];
+	const seen = {};
+	for (const dir of dirs) {
+		let entries = [];
+		try { entries = fs.readdirSync(dir); } catch (e) { continue; }
+		for (const f of entries) {
+			if (String(f)[0] === '.') continue;
+			const low = String(f).toLowerCase();
+			if (!/\.(m3u|m3u8|json)$/.test(low)) continue;
+			if (/\.(bak|pre-import|tmp|dedup)$/.test(low)) continue;
+			if (skipNames.indexOf(low) !== -1) continue;
+			const full = path.join(dir, f);
+			if (seen[full]) continue;
+			seen[full] = true;
+			let size = 0;
+			try { size = fs.statSync(full).size; } catch (e) { continue; }
+			if (size > 10 * 1024 * 1024) continue;
+			let head = '';
+			try {
+				const fd = fs.openSync(full, 'r');
+				const buf = Buffer.alloc(Math.min(size, 4096));
+				fs.readSync(fd, buf, 0, buf.length, 0);
+				fs.closeSync(fd);
+				head = buf.toString('utf8');
+			} catch (e) { continue; }
+			let type = '';
+			if (head.slice(0, 2) === 'PK') continue; // архив — восстановление отдельной кнопкой
+			if (/#EXTM3U|#EXTINF/i.test(head)) type = 'плейлист M3U';
+			else {
+				let j = null;
+				try { j = JSON.parse(fs.readFileSync(full, 'utf8')); } catch (e) {}
+				if (j && j.format === 'radio-importer-data') type = 'наш экспорт (категории применятся сами)';
+				else if (j) type = 'JSON (неизвестный формат)';
+				else if (/https?:\/\//i.test(head)) type = 'список ссылок';
+				else continue;
+			}
+			out.push({ path: full, label: f + ' — ' + type + ' — ' + Math.round(size / 1024) + ' КБ' });
+		}
+	}
+	out.sort(function (a, b) { return a.path < b.path ? -1 : 1; });
+	return out.slice(0, 50);
+};
+
+// Импорт выбранного файла: читаем и отдаём в общий конвейер savePlaylist.
+// Путь ограничен /mnt, /data, /home и папкой плагина
+RadioForMe.prototype.importFileSave = function (payload) {
+	const self = this;
+	const defer = libQ.defer();
+	try {
+		const p = String(self.plainValue(payload && payload.import_file) || '').trim();
+		if (!p) { self.toast('error', 'Файл не выбран'); defer.resolve({}); return defer.promise; }
+		const okRoot = ['/mnt/', '/data/', '/home/'];
+		const allowed = okRoot.some(function (r) { return p.indexOf(r) === 0; }) || p.indexOf(__dirname) === 0;
+		if (!allowed) { self.toast('error', 'Недопустимый путь файла'); defer.resolve({}); return defer.promise; }
+		let buf;
+		try { buf = fs.readFileSync(p); } catch (e) {
+			self.toast('error', 'Файл не читается: ' + e.message);
+			defer.resolve({});
+			return defer.promise;
+		}
+		if (buf.slice(0, 2).toString('latin1') === 'PK') {
+			self.toast('info', 'Это архив библиотеки — используйте кнопку «Восстановить» в секции «Восстановление библиотеки»');
+			defer.resolve({});
+			return defer.promise;
+		}
+		const content = buf.toString('utf8').trim();
+		if (!content) { self.toast('error', 'Файл пустой'); defer.resolve({}); return defer.promise; }
+		if (content.indexOf('#RFM-DATA:') !== -1) {
+			self.toast('info', 'Найден плейлист нашего формата — категории и логотипы применятся автоматически');
+		}
+		self.logger.info('[radio-for-me] импорт с носителя: ' + p);
+		self.savePlaylist({ playlist_content: content });
+		defer.resolve({});
+	} catch (e) {
+		self.logger.error('[radio-for-me] importFileSave: ' + e.stack);
+		self.toast('error', 'Ошибка импорта файла');
+		defer.reject(e);
+	}
+	return defer.promise;
+};
+
 RadioForMe.prototype.exportList = function () {
 	const self = this;
 	try {
@@ -1948,6 +2336,12 @@ RadioForMe.prototype.exportList = function () {
 			stations: stations
 		};
 		fs.writeFileSync(EXPORT_FILE, JSON.stringify(payload, null, 2) + '\n');
+		// v1.6: рядом с JSON — плейлист M3U со стандартными атрибутами
+		try {
+			fs.writeFileSync(M3U_FILE, buildM3uExport(self, current, extended, self.loadData()));
+		} catch (eM3u) {
+			self.logger.error('[radio-for-me] exportM3u: ' + eM3u.message);
+		}
 
 		self.config.export_url = EXPORT_URL;
 		self.config.archive_url = ARCHIVE_URL;
@@ -2043,7 +2437,28 @@ RadioForMe.prototype.doRestore = function (zipPath) {
 		const imagesDir = IMAGES_DIR;
 		fs.mkdirSync(imagesDir, { recursive: true });
 
-		let imgs = 0, jsons = 0, skipped = 0;
+		let imgs = 0, jsons = 0, skipped = 0, nativeRestored = false, freshNote = '';
+
+		// v1.5.1: контроль свежести. Если архив старее текущих файлов данных —
+		// предупреждаем в тосте: молча затирать свежие данные нельзя
+		for (const e of entries) {
+			if (e.name !== 'manifest.json') continue;
+			try {
+				const man = JSON.parse(e.data.toString('utf8'));
+				if (man && man.created) {
+					const archDate = new Date(man.created).getTime();
+					let cur = 0;
+					for (const f of [STATIONS_FILE, DATA_FILE]) {
+						try { const mt = fs.statSync(f).mtimeMs; if (mt > cur) cur = mt; } catch (e2) {}
+					}
+					if (cur && archDate < cur) {
+						freshNote = ' ВНИМАНИЕ: архив старее текущих данных (архив от ' +
+							new Date(archDate).toLocaleString('ru-RU') + ').';
+					}
+				}
+			} catch (e2) {}
+			break;
+		}
 
 		for (const e of entries) {
 			// Безопасность: принимаем только имена из белого списка, никаких путей наружу
@@ -2052,13 +2467,23 @@ RadioForMe.prototype.doRestore = function (zipPath) {
 				const fileName = e.name.slice('images/'.length);
 				fs.writeFileSync(path.join(imagesDir, fileName), e.data);
 				imgs++;
-			} else if (e.name === 'stations.json' || e.name === 'spb.json') {
+			} else if (['stations.json', 'spb.json', 'stations-data.json', 'config.json', 'export-my-radio.json', 'manifest.json'].indexOf(e.name) !== -1) {
 				const dest = path.join(__dirname, e.name);
 				try {
 					if (fs.existsSync(dest)) fs.writeFileSync(dest + '.bak', fs.readFileSync(dest));
 				} catch (e2) {}
 				fs.writeFileSync(dest, e.data);
 				jsons++;
+			} else if (e.name === 'native-my-web-radio.json') {
+				// v1.5.1: нативный список «МОИ РАДИО» — та самая причина
+				// «восстановил, а станций нет». Пишем атомарно: tmp -> rename
+				try {
+					if (fs.existsSync(FAVOURITES_FILE)) fs.writeFileSync(FAVOURITES_FILE + '.bak', fs.readFileSync(FAVOURITES_FILE));
+				} catch (e2) {}
+				fs.writeFileSync(FAVOURITES_FILE + '.tmp', e.data);
+				fs.renameSync(FAVOURITES_FILE + '.tmp', FAVOURITES_FILE);
+				jsons++;
+				nativeRestored = true;
 			} else {
 				skipped++;
 			}
@@ -2072,8 +2497,11 @@ RadioForMe.prototype.doRestore = function (zipPath) {
 
 		self.commandRouter.pushToastMessage('success', 'Восстановление завершено',
 			'Источник: ' + zipPath + '. Логотипов записано: ' + imgs + ', файлов данных: ' + jsons +
+			(nativeRestored ? ', нативный список «МОИ РАДИО» восстановлен' : '') +
 			(skipped ? ', пропущено посторонних записей: ' + skipped : '') +
-			'. Существовавшие файлы данных сохранены с суффиксом .bak',
+			'. Существовавшие файлы данных сохранены с суффиксом .bak.' +
+			(nativeRestored ? ' Перезагрузите Volumio, чтобы список обновился.' : '') +
+			freshNote,
 			null, 86400000);
 	} catch (e) {
 		self.commandRouter.pushToastMessage('error', 'Восстановление', 'Ошибка: ' + e.message);
@@ -2107,6 +2535,32 @@ function createImagesArchive() {
 	}
 
 	if (!files.length) return null;
+
+	// v1.5.1: полный бэкап — расширенные данные (категории), настройки,
+	// экспорт и нативный список «МОИ РАДИО». Без списка архив был бы
+	// «библиотекой без пульта»: категории на месте, а станций в списке нет
+	for (const j of ['stations-data.json', 'config.json', 'export-my-radio.json']) {
+		const full = path.join(__dirname, j);
+		try {
+			if (fs.existsSync(full)) files.push({ name: j, data: fs.readFileSync(full) });
+		} catch (e) {}
+	}
+	try {
+		if (fs.existsSync(FAVOURITES_FILE)) {
+			files.push({ name: 'native-my-web-radio.json', data: fs.readFileSync(FAVOURITES_FILE) });
+		}
+	} catch (e) {}
+
+	// Манифест: дата, счётчики, версия формата — по нему doRestore
+	// узнаёт «свой» архив и сравнивает свежесть с текущими данными
+	const man = { format: 'radio-for-me-archive', version: 1, created: new Date().toISOString() };
+	try {
+		const labTmp = JSON.parse(fs.readFileSync(path.join(__dirname, 'stations.json'), 'utf8'));
+		if (labTmp && Array.isArray(labTmp.stations)) man.stations = labTmp.stations.length;
+	} catch (e) {}
+	try { man.stationsData = (readDataFile().stations || []).length; } catch (e) {}
+	files.push({ name: 'manifest.json', data: Buffer.from(JSON.stringify(man, null, 2), 'utf8') });
+
 	fs.writeFileSync(ARCHIVE_FILE, makeZip(files));
 	return { count: files.length, size: fs.statSync(ARCHIVE_FILE).size };
 }
@@ -2481,6 +2935,47 @@ function saveExtended(items) {
 	} catch (e) {}
 }
 
+// v1.6: сборка стандартного M3U с категориями (group-title), ссылками на
+// логотипы (tvg-logo), локальными логотипами (rfm-logo) и маркером данных
+// #RFM-DATA в первой строке — сторонние плееры читают её как комментарий
+function buildM3uExport(self, current, extended, lib) {
+	const byUri = {};
+	for (const s of extended.stations) {
+		if (!s || !s.uri) continue;
+		byUri[String(s.uri).trim()] = s;
+		if (Array.isArray(s.alternates)) {
+			for (const a of s.alternates) byUri[String(a).trim()] = s;
+		}
+	}
+	const usedCats = [];
+	const usedSet = {};
+	const lines = ['#EXTM3U'];
+	for (const s of current) {
+		const uri = String(s.uri).trim();
+		const ext = byUri[uri] || {};
+		const catLabel = ext.category || '';
+		if (catLabel && !usedSet[catLabel]) { usedSet[catLabel] = true; usedCats.push(catLabel); }
+		const attrs = [];
+		if (catLabel) attrs.push('group-title="' + String(catLabel).replace(/"/g, '') + '"');
+		if (ext.logo && /^https?:\/\//i.test(String(ext.logo))) {
+			attrs.push('tvg-logo="' + String(ext.logo).replace(/"/g, '') + '"');
+		}
+		const lf = (lib.logos && lib.logos[self.encodeId(uri)]);
+		if (lf) attrs.push('rfm-logo="' + String(lf).replace(/[^a-zA-Z0-9._-]/g, '') + '"');
+		const nm = String(s.name || s.title || uri).replace(/[\r\n]+/g, ' ').trim();
+		lines.push('#EXTINF:-1 ' + attrs.join(' ') + ',' + nm);
+		lines.push(ext.uri || uri);
+		if (Array.isArray(ext.alternates)) {
+			ext.alternates.forEach(function (a, i) {
+				lines.push('#EXTINF:-1 ' + attrs.join(' ') + ',' + nm + ' — резерв ' + (i + 1));
+				lines.push(String(a).trim());
+			});
+		}
+	}
+	const meta = { format: 'radio-for-me-m3u', version: 1, generated: new Date().toISOString(), categories: usedCats };
+	return lines[0] + '\n' + '#RFM-DATA:' + JSON.stringify(meta) + '\n' + lines.slice(1).join('\n') + '\n';
+}
+
 function parseInput(text) {
 	text = text.trim();
 	if (!text) return null;
@@ -2570,6 +3065,9 @@ function parseInput(text) {
 					if (attrs['group-title']) rec.category = attrs['group-title'];
 					const catlogo = attrs['tvg-catlogo'] || attrs['catlogo'];
 					if (catlogo) rec.catlogo = catlogo;
+					// v1.6: наши атрибуты — категория и локальный логотип
+					if (attrs['rfm-cat']) rec.category = attrs['rfm-cat'];
+					if (attrs['rfm-logo']) rec.rfmlogo = attrs['rfm-logo'];
 					stations.push(rec);
 					pending = null;
 				}
@@ -2589,6 +3087,9 @@ function parseInput(text) {
 				if (attrs['group-title']) rec.category = attrs['group-title'];
 				const catlogo = attrs['tvg-catlogo'] || attrs['catlogo'];
 				if (catlogo) rec.catlogo = catlogo;
+				// v1.6: наши атрибуты — категория и локальный логотип
+				if (attrs['rfm-cat']) rec.category = attrs['rfm-cat'];
+				if (attrs['rfm-logo']) rec.rfmlogo = attrs['rfm-logo'];
 				stations.push(rec);
 				pending = null;
 			}
