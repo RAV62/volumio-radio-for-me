@@ -14,6 +14,12 @@
 // «Подтверждаю удаление» в «Назначении категорий» (двухшаговое подтверждение)
 // v1.6.5: исправлен поиск помеченных станций — ключи меток приведены к виду
 // «cat_<hash>» (encodeId); старые метки мигрируют при первом сохранении
+// v1.7.0: три секции категорий объединены в одну «Категории» (селект + имя +
+// выключатель подтверждения), секция «Удаление станций» убрана (удалять станции
+// можно через пометку в «Назначении категорий»), «О плагине» — в конце списка,
+// версия и дата релиза — константами PLUGIN_VERSION / PLUGIN_RELEASE_DATE
+// v1.7.1: секция «Назначение категорий» переименована в
+// «Назначение Категорий и удаление станций» (описание дополнено про удаление)
 
 'use strict';
 
@@ -26,6 +32,10 @@ const ROOT = 'my-stations';
 const STATIONS_FILE = path.join(__dirname, 'stations.json');
 const IMAGES_DIR = path.join(__dirname, 'images');
 const LOGO_EXTS = ['png', 'ico', 'svg', 'jpg', 'gif'];
+
+// v1.7.0: версия и дата релиза — показываются в секции «О плагине»
+const PLUGIN_VERSION = 'v1.7.1';
+const PLUGIN_RELEASE_DATE = '2026-12-04';
 
 module.exports = RadioForMe;
 
@@ -320,103 +330,58 @@ RadioForMe.prototype.getUIConfig = function () {
 
 				// статические секции импортера остаются, библиотечные дописываются после них
 
+		// v1.7.0: единая секция «Категории» — добавление, переименование, удаление
+		const pcat = (data.pendingCatDelete && typeof data.pendingCatDelete === 'object') ? data.pendingCatDelete : {};
+		const catOptions = [{ value: '', label: '— выберите —' }].concat(
+			data.categories.slice().sort(function (a, b) { return self.cmpRu(a.label, b.label); }).map(function (c) {
+				const n = counts[c.id] || 0;
+				const mark = pcat[c.id] ? '🗑 ' : '';
+				return { value: String(c.id || ''), label: mark + c.label + ' — ' + n + ' ' + self.stationWord(n) };
+			})
+		);
+		catOptions.push({ value: '__new_cat__', label: '➕ Новая категория' });
 		uiconf.sections.push({
-			id: 'radio_library_section_info',
+			id: 'radio_library_section_cats',
 			element: 'section',
-			label: 'О плагине',
-			icon: 'fa fa-info-circle',
-			description: 'Станции хранятся в нативных «Мои веб-радио». Управление категориями — секциями ниже, назначения — в секции «Назначение категорий». После каждой операции зайдите в настройки заново, чтобы увидеть свежие списки.',
-			content: [
-				{ id: 'radio_library_info_1', type: 'text', element: 'text', label: 'Станций в базе', description: String(stations.length) },
-				{ id: 'radio_library_info_2', type: 'text', element: 'text', label: 'Категорий', description: String(data.categories.length) },
-				{ id: 'radio_library_info_3', type: 'text', element: 'text', label: 'Список категорий', description: data.categories.map(function (c) { return c.label; }).join(', ') || 'нет' },
-				{ id: 'radio_library_info_4', type: 'text', element: 'text', label: 'Последняя проверка', description: lastCheckInfo },
-				{ id: 'radio_library_info_5', type: 'text', element: 'text', label: 'Последний импорт', description: lastImportInfo }
-			]
-		});
-
-		// Секция «Добавить категорию»
-		uiconf.sections.push({
-			id: 'radio_library_section_add',
-			element: 'section',
-			label: 'Добавить категорию',
-			icon: 'fa fa-plus',
-			description: 'Впишите имя и нажмите «Добавить». Чтобы добавить несколько подряд — впишите следующее имя и нажмите снова.',
-			content: [{
-				id: 'new_cat',
-				type: 'text',
-				element: 'input',
-				label: 'Имя новой категории',
-				value: ''
-			}],
-			onSave: { type: 'controller', endpoint: 'music_service/radio-for-me', method: 'addCategorySave' },
-			saveButton: { label: 'Добавить', data: ['new_cat'] }
-		});
-
-		// Секция «Изменить категорию»
-		uiconf.sections.push({
-			id: 'radio_library_section_rename',
-			element: 'section',
-			label: 'Изменить название категории',
-			icon: 'fa fa-pencil',
-			description: 'Выберите категорию, впишите новое имя и нажмите «Изменить».',
+			label: 'Категории',
+			icon: 'fa fa-tags',
+			description: 'Добавить: «➕ Новая категория» + имя. Переименовать: категория + новое имя. Удалить: категория + пустое имя + «Подтверждаю удаление», затем «Сохранить» ещё раз в течение минуты. ИЗОЛЯТОР удалить и переименовать нельзя; категории с привязанными станциями не удаляются. После операции откройте настройки заново (F5).',
 			content: [
 				{
-					id: 'rename_src',
+					id: 'combo_sel',
 					type: 'select',
 					element: 'select',
-					label: 'Какую категорию изменить',
+					label: 'Категория или действие',
 					value: { value: '', label: '— выберите —' },
-					options: [{ value: '', label: '— выберите —' }].concat(
-						data.categories.map(function (c) {
-							const n = counts[c.id] || 0;
-							return { value: c.id, label: c.label + ' — ' + n + ' ' + self.stationWord(n) };
-						})
-					)
+					options: catOptions
 				},
 				{
-					id: 'rename_val',
+					id: 'combo_name',
 					type: 'text',
 					element: 'input',
-					label: 'Новое название',
+					label: 'Название (новое имя или имя новой категории)',
 					value: ''
+				},
+				{
+					id: 'combo_confirm',
+					type: 'switch',
+					element: 'switch',
+					label: 'Подтверждаю удаление',
+					description: 'Только для удаления категории: выберите её в списке выше, оставьте «Название» пустым и нажмите «Сохранить». Затем, не выключая выключатель, нажмите «Сохранить» ещё раз в течение минуты.',
+					value: false
 				}
 			],
-			onSave: { type: 'controller', endpoint: 'music_service/radio-for-me', method: 'renameCategorySave' },
-			saveButton: { label: 'Изменить', data: ['rename_src', 'rename_val'] }
-		});
-
-		// Секция «Удалить категорию»
-		uiconf.sections.push({
-			id: 'radio_library_section_delete',
-			element: 'section',
-			label: 'Удалить категорию',
-			icon: 'fa fa-trash',
-			description: 'Выберите категорию и нажмите «Удалить». Удаляются только категории без привязанных станций.',
-			content: [{
-				id: 'del_cat',
-				type: 'select',
-				element: 'select',
-				label: 'Какую категорию удалить',
-				value: { value: '', label: '— выберите —' },
-				options: [{ value: '', label: '— выберите —' }].concat(
-					data.categories.map(function (c) {
-						const n = counts[c.id] || 0;
-						return { value: c.id, label: c.label + ' — ' + n + ' ' + self.stationWord(n) };
-					})
-				)
-			}],
-			onSave: { type: 'controller', endpoint: 'music_service/radio-for-me', method: 'deleteCategorySave' },
-			saveButton: { label: 'Удалить', data: ['del_cat'] }
+			onSave: { type: 'controller', endpoint: 'music_service/radio-for-me', method: 'categoryComboSave' },
+			saveButton: { label: 'Сохранить', data: ['combo_sel', 'combo_name', 'combo_confirm'] }
 		});
 
 		// Секция назначения категорий
 		const sec = {
 			id: 'radio_library_section_assign',
 			element: 'section',
-			label: 'Назначение категорий',
+			label: 'Назначение Категорий и удаление станций',
 			icon: 'fa fa-microphone',
-			description: 'Для каждой станции выберите категорию и нажмите «Сохранить».',
+			description: 'Для каждой станции выберите категорию и нажмите «Сохранить». Для удаления пометьте станцию пунктом «🗑 Удалить станцию» и нажмите «Сохранить», затем включите «Подтверждаю удаление» и нажмите «Сохранить» ещё раз в течение минуты.',
 			content: [],
 			onSave: { type: 'controller', endpoint: 'music_service/radio-for-me', method: 'saveCategories' },
 			saveButton: { label: 'Сохранить', data: [] }
@@ -589,46 +554,24 @@ RadioForMe.prototype.getUIConfig = function () {
 			});
 			uiconf.sections.push(cimgsec);
 		}
-		// Секция «Удаление станций»
-		if (stations.length) {
-			const dsec = {
-				id: 'radio_library_section_delstation',
-				element: 'section',
-				label: 'Удаление станций',
-				icon: 'fa fa-trash-o',
-				description: 'Выберите станцию и нажмите «Удалить станцию». Удаление штатное — то же, что в «Мои веб-радио», плюс подчистка: резервные потоки, логотип и назначение категории уходят вместе со станцией. Обратного пути нет: если станция нужна временно, лучше перевести её в ИЗОЛЯТОР.',
-				content: [{
-					id: 'del_st',
-					type: 'select',
-					element: 'select',
-					label: 'Какую станцию удалить',
-					value: { value: '', label: '— выберите —' },
-					options: [{ value: '', label: '— выберите —' }].concat(
-						stations.slice().sort(function (a, b) {
-							return self.cmpRu(a.name, b.name);
-						}).map(function (s) {
-							const labRec = (data.stations || []).filter(function (x) {
-								return x && String(x.uri).trim() === String(s.uri).trim();
-							})[0];
-							let catLabel = 'Без категории';
-							if (labRec && labRec.category === QUARANTINE_CAT_ID) {
-								catLabel = 'ИЗОЛЯТОР';
-							} else {
-								const c = self.categoryOf(s.uri, data) || 'unsorted';
-								if (c !== 'unsorted') {
-									const cat = data.categories.filter(function (x) { return x.id === c; })[0];
-									catLabel = cat ? cat.label : c;
-								}
-							}
-							return { value: self.encodeId(s.uri), label: s.name + ' (' + catLabel + ')' };
-						})
-					)
-				}],
-				onSave: { type: 'controller', endpoint: 'music_service/radio-for-me', method: 'deleteStationSave' },
-				saveButton: { label: 'Удалить станцию', data: ['del_st'] }
-			};
-			uiconf.sections.push(dsec);
-		}
+
+		// v1.7.0: «О плагине» — в самом конце списка секций, с версией и датой релиза
+		const relDate = PLUGIN_RELEASE_DATE.split('-').reverse().join('.');
+		uiconf.sections.push({
+			id: 'radio_library_section_info',
+			element: 'section',
+			label: 'О плагине — ' + PLUGIN_VERSION + ' (' + relDate + ')',
+			icon: 'fa fa-info-circle',
+			description: 'Станции хранятся в нативных «Мои веб-радио». Управление категориями — секция «Категории», назначения и удаление станций — секция «Назначение Категорий и удаление станций». После каждой операции зайдите в настройки заново (F5), чтобы увидеть свежие списки.',
+			content: [
+				{ id: 'radio_library_info_0', type: 'text', element: 'text', label: 'Версия', description: PLUGIN_VERSION + ' от ' + relDate },
+				{ id: 'radio_library_info_1', type: 'text', element: 'text', label: 'Станций в базе', description: String(stations.length) },
+				{ id: 'radio_library_info_2', type: 'text', element: 'text', label: 'Категорий', description: String(data.categories.length) },
+				{ id: 'radio_library_info_3', type: 'text', element: 'text', label: 'Список категорий', description: data.categories.map(function (c) { return c.label; }).join(', ') || 'нет' },
+				{ id: 'radio_library_info_4', type: 'text', element: 'text', label: 'Последняя проверка', description: lastCheckInfo },
+				{ id: 'radio_library_info_5', type: 'text', element: 'text', label: 'Последний импорт', description: lastImportInfo }
+			]
+		});
 
 		// v1.6.3: названия секций и кнопок задаём в рантайме — UIConfig.json не трогаем
 		try {
@@ -668,150 +611,157 @@ RadioForMe.prototype.getUIConfig = function () {
 
 // ---------- Методы сохранения ----------
 
-// Добавление категории: payload {new_cat: 'имя'}
-RadioForMe.prototype.addCategorySave = function (payload) {
+// v1.7.0: единое сохранение секции «Категории» (добавление / переименование / удаление)
+// payload: {combo_sel, combo_name, combo_confirm}
+// Правила: ИЗОЛЯТОР нельзя удалить и переименовать; категорию с привязанными
+// станциями удалить нельзя — проверка выполняется на обоих шагах подтверждения.
+RadioForMe.prototype.categoryComboSave = function (payload) {
 	const self = this;
 	const defer = libQ.defer();
 	try {
-		const name = String(self.plainValue(payload.new_cat) || '').trim();
-		if (!name) {
-			self.toast('info', 'Впишите имя категории и нажмите «Добавить»');
+		const sel = String(self.plainValue(payload.combo_sel) || '').trim();
+		const name = String(self.plainValue(payload.combo_name) || '').trim();
+		const confirmOn = (payload && payload.combo_confirm !== undefined) ? !!self.plainValue(payload.combo_confirm) : false;
+		const nowTs = Date.now();
+
+		if (!sel) {
+			self.toast('info', 'Выберите категорию или «➕ Новая категория»');
 			defer.resolve({});
 			return defer.promise;
 		}
 
 		const sd = self.loadData();
-		if (sd.categories.some(function (c) { return c.label === name; })) {
-			self.toast('error', 'Категория «' + name + '» уже есть');
+		sd.pendingCatDelete = (sd.pendingCatDelete && typeof sd.pendingCatDelete === 'object') ? sd.pendingCatDelete : {};
+
+		// Новая категория
+		if (sel === '__new_cat__') {
+			if (!name) {
+				self.toast('info', 'Впишите имя новой категории и нажмите «Сохранить»');
+				defer.resolve({});
+				return defer.promise;
+			}
+			if (sd.categories.some(function (c) { return c.label === name; })) {
+				self.toast('error', 'Категория «' + name + '» уже есть');
+				defer.resolve({});
+				return defer.promise;
+			}
+			if (confirmOn) {
+				self.toast('info', 'Выключатель «Подтверждаю удаление» включён, а создаётся категория — выключите его');
+			}
+			const id = 'c' + Date.now().toString(36) + Math.floor(Math.random() * 1000).toString(36);
+			sd.categories.push({ id: id, label: name });
+			fs.writeFileSync(STATIONS_FILE, JSON.stringify(sd, null, 2) + '\n');
+			self.logger.info('[radio-for-me] категория добавлена: ' + name);
+			self.toast('success', 'Категория «' + name + '» добавлена. Откройте настройки плагина заново (F5)');
 			defer.resolve({});
 			return defer.promise;
 		}
 
-		const id = 'c' + Date.now().toString(36) + Math.floor(Math.random() * 1000).toString(36);
-		self.logger.info('[radio-for-me] категория добавлена: ' + name);
-		sd.categories.push({ id: id, label: name });
-		fs.writeFileSync(STATIONS_FILE, JSON.stringify(sd, null, 2));
-		self.toast('success', 'Категория «' + name + '» добавлена. Откройте настройки плагина заново, чтобы увидеть её в списках');
-		defer.resolve({});
-	} catch (e) {
-		self.logger.error('[radio-for-me] addCategorySave: ' + e.stack);
-		self.toast('error', 'Ошибка добавления категории');
-		defer.reject(e);
-	}
-	return defer.promise;
-};
-
-// Переименование: payload {rename_src: id, rename_val: 'новое имя'}
-RadioForMe.prototype.renameCategorySave = function (payload) {
-	const self = this;
-	const defer = libQ.defer();
-	try {
-		const src = String(self.plainValue(payload.rename_src) || '').trim();
-		const val = String(self.plainValue(payload.rename_val) || '').trim();
-
-		if (!src || !val) {
-			self.toast('info', 'Выберите категорию и впишите новое название');
-			defer.resolve({});
-			return defer.promise;
-		}
-
-		const sd = self.loadData();
-		const cat = sd.categories.filter(function (c) { return c.id === src; })[0];
+		const cat = sd.categories.filter(function (c) { return String(c.id) === sel; })[0];
 		if (!cat) {
 			self.toast('error', 'Категория не найдена. Обновите страницу настроек');
 			defer.resolve({});
 			return defer.promise;
 		}
-		if (sd.categories.some(function (c) { return c.id !== src && c.label === val; })) {
-			self.toast('error', 'Имя «' + val + '» уже занято');
-			defer.resolve({});
+
+		const isQuarantine = (cat.id === QUARANTINE_CAT_ID) || (cat.label === QUARANTINE_CAT);
+
+		// Удаление: выключатель включён, название пустое
+		if (confirmOn && !name) {
+			if (isQuarantine) {
+				self.toast('error', 'Категорию ИЗОЛЯТОР удалить нельзя');
+				defer.resolve({});
+				return defer.promise;
+			}
+			self.getNativeStations().then(function (stations) {
+				try {
+					const used = {};
+					stations.forEach(function (s) {
+						const c = self.categoryOf(s.uri, sd) || 'unsorted';
+						used[c] = (used[c] || 0) + 1;
+					});
+					if (used[cat.id]) {
+						delete sd.pendingCatDelete[cat.id];
+						fs.writeFileSync(STATIONS_FILE, JSON.stringify(sd, null, 2) + '\n');
+						self.toast('info', '«' + cat.label + '» не удалена: в ней ' + used[cat.id] + ' ' + self.stationWord(used[cat.id]) + '. Сначала переведите ' + (used[cat.id] === 1 ? 'её' : 'их') + ' в другую категорию');
+						defer.resolve({});
+						return;
+					}
+					const pend = sd.pendingCatDelete;
+					const ts = pend[cat.id];
+					if (typeof ts === 'number' && nowTs - ts <= 60000) {
+						// подтверждение — удаляем (по образцу прежнего deleteCategorySave)
+						const f = self.commandRouter.pluginManager.getConfigurationFile(self.context, 'config.json');
+						let cfg = {};
+						try { cfg = JSON.parse(fs.readFileSync(f, 'utf8') || '{}'); } catch (e) {}
+						let cfgChanged = false;
+						Object.keys(cfg).forEach(function (k) {
+							if (cfg[k] === cat.id) { cfg[k] = 'unsorted'; cfgChanged = true; }
+						});
+						if (cfgChanged) fs.writeFileSync(f, JSON.stringify(cfg, null, 2));
+						if (sd.map) {
+							Object.keys(sd.map).forEach(function (k) {
+								if (sd.map[k] === cat.id) delete sd.map[k];
+							});
+						}
+						(sd.stations || []).forEach(function (s) {
+							if (s.category === cat.id) s.category = '';
+						});
+						delete pend[cat.id];
+						sd.categories = sd.categories.filter(function (c) { return String(c.id) !== cat.id; });
+						fs.writeFileSync(STATIONS_FILE, JSON.stringify(sd, null, 2) + '\n');
+						self.logger.info('[radio-for-me] категория удалена: ' + cat.label);
+						self.toast('success', 'Категория «' + cat.label + '» удалена. Откройте настройки плагина заново (F5)');
+						defer.resolve({});
+						return;
+					}
+					// первая фаза: пометка (или обновление устаревшей пометки)
+					pend[cat.id] = nowTs;
+					fs.writeFileSync(STATIONS_FILE, JSON.stringify(sd, null, 2) + '\n');
+					self.toast('info', 'Категория «' + cat.label + '» помечена к удалению. Нажмите «Сохранить» ещё раз в течение минуты для подтверждения');
+					defer.resolve({});
+				} catch (e) {
+					self.logger.error('[radio-for-me] categoryComboSave: ' + e.stack);
+					self.toast('error', 'Ошибка удаления категории');
+					defer.resolve({});
+				}
+			}).fail(function () {
+				self.toast('error', 'Не удалось получить список станций');
+				defer.resolve({});
+			});
 			return defer.promise;
 		}
 
-		self.logger.info('[radio-for-me] категория переименована: ' + cat.label + ' -> ' + val);
-		cat.label = val;
-		fs.writeFileSync(STATIONS_FILE, JSON.stringify(sd, null, 2));
-		self.toast('success', 'Категория переименована в «' + val + '». Откройте настройки плагина заново');
+		// Переименование
+		if (isQuarantine && name && name !== cat.label) {
+			self.toast('error', 'Категорию ИЗОЛЯТОР переименовывать нельзя');
+			defer.resolve({});
+			return defer.promise;
+		}
+		if (!name || name === cat.label) {
+			if (confirmOn) {
+				self.toast('info', 'Выключатель «Подтверждаю удаление» включён: выберите категорию и оставьте «Название» пустым, чтобы пометить её к удалению. Если удалять нечего — выключите выключатель');
+			} else {
+				self.toast('info', 'Изменений нет. Новая категория — «➕ Новая категория» + имя; переименование — категория + новое имя; удаление — категория + пустое имя + «Подтверждаю удаление»');
+			}
+			defer.resolve({});
+			return defer.promise;
+		}
+		if (sd.categories.some(function (c) { return String(c.id) !== cat.id && c.label === name; })) {
+			self.toast('error', 'Имя «' + name + '» уже занято');
+			defer.resolve({});
+			return defer.promise;
+		}
+		const oldLabel = cat.label;
+		cat.label = name;
+		delete sd.pendingCatDelete[cat.id];
+		fs.writeFileSync(STATIONS_FILE, JSON.stringify(sd, null, 2) + '\n');
+		self.logger.info('[radio-for-me] категория переименована: ' + oldLabel + ' -> ' + name);
+		self.toast('success', 'Категория «' + oldLabel + '» переименована в «' + name + '». Откройте настройки плагина заново (F5)');
 		defer.resolve({});
 	} catch (e) {
-		self.logger.error('[radio-for-me] renameCategorySave: ' + e.stack);
-		self.toast('error', 'Ошибка переименования');
-		defer.reject(e);
-	}
-	return defer.promise;
-};
-
-// Удаление: payload {del_cat: id}
-RadioForMe.prototype.deleteCategorySave = function (payload) {
-	const self = this;
-	const defer = libQ.defer();
-	try {
-		const id = String(self.plainValue(payload.del_cat) || '').trim();
-		if (!id) {
-			self.toast('info', 'Выберите категорию для удаления');
-			defer.resolve({});
-			return defer.promise;
-		}
-
-		const sd = self.loadData();
-		const cat = sd.categories.filter(function (c) { return c.id === id; })[0];
-		if (!cat) {
-			self.toast('info', 'Категория уже удалена. Обновите страницу настроек');
-			defer.resolve({});
-			return defer.promise;
-		}
-
-		self.getNativeStations().then(function (stations) {
-			try {
-				const used = {};
-				stations.forEach(function (s) {
-					const c = self.categoryOf(s.uri, sd) || 'unsorted';
-					used[c] = (used[c] || 0) + 1;
-				});
-
-				if (used[id]) {
-					self.toast('info', '«' + cat.label + '» не удалена: ' + used[id] + ' ' + self.stationWord(used[id]) + ' привязано. Сначала переведите их в другую категорию');
-					defer.resolve({});
-					return;
-				}
-
-				// Чистим зависшие назначения на удалённую категорию
-				const f = self.commandRouter.pluginManager.getConfigurationFile(self.context, 'config.json');
-				let cfg = {};
-				try {
-					cfg = JSON.parse(fs.readFileSync(f, 'utf8') || '{}');
-				} catch (e) {}
-				let cfgChanged = false;
-				Object.keys(cfg).forEach(function (k) {
-					if (cfg[k] === id) { cfg[k] = 'unsorted'; cfgChanged = true; }
-				});
-				if (cfgChanged) fs.writeFileSync(f, JSON.stringify(cfg, null, 2));
-
-				if (sd.map) {
-					Object.keys(sd.map).forEach(function (k) {
-						if (sd.map[k] === id) delete sd.map[k];
-					});
-				}
-				(sd.stations || []).forEach(function (s) {
-					if (s.category === id) s.category = '';
-				});
-
-				self.logger.info('[radio-for-me] категория удалена: ' + cat.label);
-				sd.categories = sd.categories.filter(function (c) { return c.id !== id; });
-				fs.writeFileSync(STATIONS_FILE, JSON.stringify(sd, null, 2));
-				self.toast('success', 'Категория «' + cat.label + '» удалена. Откройте настройки плагина заново');
-				defer.resolve({});
-			} catch (e) {
-				self.logger.error('[radio-for-me] deleteCategorySave: ' + e.stack);
-				self.toast('error', 'Ошибка удаления категории');
-				defer.reject(e);
-			}
-		}).fail(function () {
-			defer.resolve({});
-		});
-	} catch (e) {
-		this.logger.error('[radio-for-me] deleteCategorySave: ' + e.stack);
-		this.toast('error', 'Ошибка удаления категории');
+		this.logger.error('[radio-for-me] categoryComboSave: ' + e.stack);
+		this.toast('error', 'Ошибка сохранения категории');
 		defer.reject(e);
 	}
 	return defer.promise;
@@ -1050,73 +1000,6 @@ RadioForMe.prototype.deleteMarkedSave = function (payload) {
 	} catch (e) {
 		self.logger.error('[radio-for-me] deleteMarkedSave: ' + e.stack);
 		self.toast('error', 'Ошибка удаления отмеченных');
-		defer.reject(e);
-	}
-	return defer.promise;
-};
-
-// Удаление станции: payload {del_st: код uri}. Само удаление делает штатный
-// плагин webradio (removeMyWebRadio) — ровно тем же вызовом, каким штатный
-// интерфейс удаляет станции из «Мои веб-радио». Наша часть — подчистить
-// собственные данные: назначение категории, логотип, резервы, историю изолятора
-RadioForMe.prototype.deleteStationSave = function (payload) {
-	const self = this;
-	const defer = libQ.defer();
-	try {
-		const enc = String(self.plainValue(payload.del_st) || '').trim();
-		if (!enc) {
-			self.toast('info', 'Выберите станцию и нажмите «Удалить станцию»');
-			defer.resolve({});
-			return defer.promise;
-		}
-		self.getNativeStations().then(function (stations) {
-			let st = null;
-			stations.forEach(function (s) {
-				if (s && self.encodeId(s.uri) === enc) st = s;
-			});
-			if (!st) {
-				self.toast('error', 'Станция не найдена. Обновите страницу настроек');
-				defer.resolve({});
-				return;
-			}
-			const uri = String(st.uri).trim();
-			const name = st.name;
-			let p = null;
-			try {
-				p = self.commandRouter.executeOnPlugin('music_service', 'webradio', 'removeMyWebRadio', { name: name });
-			} catch (e) {
-				self.logger.error('[radio-for-me] removeMyWebRadio: ' + e.message);
-			}
-			const done = function () {
-				self.purgeStationData([uri]);
-				// v1.6.3: если станция была помечена к удалению — снимаем метку
-				try {
-					const sdD = self.loadData();
-					if (sdD.pendingDelete && sdD.pendingDelete[self.encodeId(uri)]) {
-						delete sdD.pendingDelete[self.encodeId(uri)];
-						fs.writeFileSync(STATIONS_FILE, JSON.stringify(sdD, null, 2) + '\n');
-					}
-				} catch (e) {}
-				self.logger.info('[radio-for-me] станция удалена: ' + name);
-				self.toast('success', 'Станция «' + name + '» удалена. Обновите список (F5)');
-				defer.resolve({});
-			};
-			const fail = function (e) {
-				self.logger.error('[radio-for-me] удаление станции: ' + (e && e.message ? e.message : e));
-				self.toast('error', 'Не удалось удалить станцию');
-				defer.resolve({});
-			};
-			if (p && typeof p.then === 'function') {
-				p.then(done).fail(fail);
-			} else {
-				done();
-			}
-		}).fail(function () {
-			defer.resolve({});
-		});
-	} catch (e) {
-		self.logger.error('[radio-for-me] deleteStationSave: ' + e.stack);
-		self.toast('error', 'Ошибка удаления станции');
 		defer.reject(e);
 	}
 	return defer.promise;

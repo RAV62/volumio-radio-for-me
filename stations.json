@@ -86,7 +86,13 @@
     "cat_86fcfc3818573e4b77e6472ced2e8ad0": "SRGeny.png",
     "cat_fcbda19a20dc5b3ce2aee28e2ebdfebf": "RPGlobal.png",
     "cat_c887ac1dda96bb7d6b992ea354f3b119": "RPWorld.png",
-    "cat_402c69516e961cb4b009f497df409c92": "RadioJazz.png"
+    "cat_402c69516e961cb4b009f497df409c92": "RadioJazz.png",
+    "cat_7c3c3db2b2423cdacbbb88a3216db639": "RC80Ballads.png",
+    "cat_d02c07abb0d3a7fb4d49f563855d51e7": "RC80Best.png",
+    "cat_917e8396f4e1c78efcacf3cafbb311be": "RC80Classic.png",
+    "cat_ab2b7b004b6a3370914764ca67e0fb21": "RC80Euro.png",
+    "cat_3ebf17846a58612d21e08fa09973005e": "RC80Retro.png",
+    "cat_92dcd15bcc38e15d9529781bcc842c79": "RC80Trance.png"
   },
   "catImages": {
     "news": "News.png",
@@ -94,5 +100,6 @@
     "cmx4ql0lloz": "HiRes.png",
     "quarantine": "Isolator.png"
   },
-  "pendingDelete": {}
+  "pendingDelete": {},
+  "pendingCatDelete": {}
 }
