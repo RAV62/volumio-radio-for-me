@@ -20,6 +20,14 @@
 // версия и дата релиза — константами PLUGIN_VERSION / PLUGIN_RELEASE_DATE
 // v1.7.1: секция «Назначение категорий» переименована в
 // «Назначение Категорий и удаление станций» (описание дополнено про удаление)
+// v1.7.2: секция «Автопроверка станций» — штрафы станциям, которые не заиграли
+// (с проверкой интернета), проверка в простое после загрузки, автоочистка
+// сирот в том же прогоне; наблюдение за плеером через socket.io pushState
+// v1.7.3: штрафы только при повторной неудаче той же станции в пределах
+// «Окна повтора»; листание списков больше не создаёт неудач — любое начало
+// v1.7.4: триггер «после остановки» — прогон через окно тишины после
+// настоящего останова воспроизведения (не паузы); версия в package.json
+// воспроизведения снимает висящую попытку
 
 'use strict';
 
@@ -34,7 +42,7 @@ const IMAGES_DIR = path.join(__dirname, 'images');
 const LOGO_EXTS = ['png', 'ico', 'svg', 'jpg', 'gif'];
 
 // v1.7.0: версия и дата релиза — показываются в секции «О плагине»
-const PLUGIN_VERSION = 'v1.7.1';
+const PLUGIN_VERSION = 'v1.7.4'; // v1.7.4: триггер проверки после остановки воспроизведения
 const PLUGIN_RELEASE_DATE = '2026-12-04';
 
 module.exports = RadioForMe;
@@ -61,6 +69,9 @@ RadioForMe.prototype.onVolumioStart = function () {
 
 RadioForMe.prototype.onStart = function () {
 	this.commandRouter.volumioAddToBrowseSources(this.defineBrowseSources());
+	// v1.7.2: наблюдение за плеером (штрафы станциям) и окно простоя
+	this.initPlayWatch();
+	this.scheduleIdleCheck();
 	return this.migrateSeed();
 };
 
@@ -68,6 +79,14 @@ RadioForMe.prototype.onStop = function () {
 	try {
 		this.commandRouter.volumioRemoveToBrowseSources(ROOT);
 	} catch (e) {}
+	// v1.7.2: снимаем таймеры и отключаем слежение за плеером
+	if (this._idleTimer) { try { clearTimeout(this._idleTimer); } catch (e) {} this._idleTimer = null; }
+	if (this._stopTimer) { try { clearTimeout(this._stopTimer); } catch (e) {} this._stopTimer = null; }
+	if (this._pendingFail) { try { clearTimeout(this._pendingFail.timer); } catch (e) {} this._pendingFail = null; }
+	if (this._sock) {
+		try { this._sock.off('pushState', this._stateHandler); this._sock.close(); } catch (e) {}
+		this._sock = null;
+	}
 	return libQ.resolve();
 };
 
@@ -554,6 +573,48 @@ RadioForMe.prototype.getUIConfig = function () {
 			});
 			uiconf.sections.push(cimgsec);
 		}
+		// v1.7.2: секция «Автопроверка станций» — методы и числовые условия
+		const chk = self.readCheckCfg();
+		const mkSel = function (id, label, desc, vals, cur, allLabel) {
+			const options = vals.map(function (v) {
+				return { value: String(v), label: (v === 0 && allLabel) ? allLabel : String(v) };
+			});
+			let curLabel = String(cur);
+			options.forEach(function (o) { if (o.value === String(cur)) curLabel = o.label; });
+			return {
+				id: id,
+				type: 'select',
+				element: 'select',
+				label: label,
+				description: desc,
+				value: { value: String(cur), label: curLabel },
+				options: options
+			};
+		};
+		uiconf.sections.push({
+			id: 'radio_library_section_autocheck',
+			element: 'section',
+			label: 'Автопроверка станций',
+			icon: 'fa fa-heartbeat',
+			description: 'Проверка живости без нагрузки на плеер: повторная неудача станции (с проверкой интернета) ведёт в ИЗОЛЯТОР, прогон по списку после загрузки или после останова музыки (окно тишины), автоочистка осиротевших привязок. Листание списков штрафов не создаёт. Проверка обрывает соединение сразу после заголовков ответа — эфир не читается.',
+			content: [
+				{ id: 'chk_enabled', type: 'switch', element: 'switch', label: 'Автопроверка включена', description: 'Выключатель всей автоматики. Ручная кнопка проверки в разделе импорта работает независимо.', value: !!chk.chk_enabled },
+				{ id: 'chk_on_play', type: 'switch', element: 'switch', label: 'Неудачные включения станций', description: 'Ткнули — не заиграла: пробуется интернет. Есть сеть — попытка фиксируется тихо. Снова ткнули в ту же станцию в пределах окна повтора и опять не заиграла — штраф; набран порог — ИЗОЛЯТОР. Листание списков штрафов не создаёт. Заиграла — штрафы обнуляются, из ИЗОЛЯТОРА станция возвращается сразу.', value: !!chk.chk_on_play },
+				{ id: 'chk_idle', type: 'switch', element: 'switch', label: 'Проверка в простое после загрузки', description: 'Если после загрузки системы музыку не включили, плагин прогонит проверку по списку: сначала ИЗОЛЯТОР, затем остальные. Включение музыки мгновенно останавливает прогон.', value: !!chk.chk_idle },
+				{ id: 'chk_orphans', type: 'switch', element: 'switch', label: 'Автоочистка осиротевших привязок', description: 'В конце прогона удаляются привязки категорий и логотипов, чьих станций больше нет в «Мои веб-радио».', value: !!chk.chk_orphans },
+				mkSel('chk_strikes', 'Порог ареста (неудач до ИЗОЛЯТОРА)', 'Сколько неудач накапливается до перевода станции в ИЗОЛЯТОР. Больше — больше прощения тоннелям и паркингам.', [2, 3, 4, 5], chk.chk_strikes),
+				mkSel('chk_idle_wait', 'Окно простоя после загрузки (минут)', 'Сколько минут тишины после старта системы ждать перед фоновым прогоном. Включите музыку раньше — окно захлопнется без прогона.', [2, 3, 5, 10], chk.chk_idle_wait),
+				mkSel('chk_timeout', 'Таймаут ответа потока (секунд)', 'Сколько ждать ответа сервера станции при проверке.', [5, 8, 12], chk.chk_timeout),
+				mkSel('chk_pause', 'Пауза между станциями (секунд)', 'Пауза между последовательными проверками в прогоне.', [1, 2, 5], chk.chk_pause),
+				mkSel('chk_limit', 'Максимум станций за прогон', 'Чтобы не расходовать мобильный трафик. 0 — проверять все станции.', [10, 25, 50, 0], chk.chk_limit, 'все станции'),
+				mkSel('chk_retap', 'Окно повтора (минут)', 'Сколько минут тап по той же станции после её неудачи считается повторным: только повторная неудача даёт штраф. Первая — тихая пометка без штрафа.', [5, 15, 30, 60], chk.chk_retap),
+				{ id: 'chk_after_stop', type: 'switch', element: 'switch', label: 'Проверка после остановки музыки', description: 'Плагин услышал настоящий останов воспроизведения (не паузу) — через окно тишины запускается прогон по списку: удобно, когда музыка выключена на время разговора или стоянки. Включение музыки раньше окна гасит таймер без прогона.', value: !!chk.chk_after_stop },
+				mkSel('chk_stop_wait', 'Окно тишины после останова (минут)', 'Сколько минут тишины после останова музыки ждать перед прогоном. Пауза остановом не считается — только настоящий останов потока.', [5, 10, 15, 30], chk.chk_stop_wait),
+				{ id: 'chk_probe_url', type: 'text', element: 'input', label: 'Пробный адрес для проверки интернета', description: 'Любой URL, который отвечает быстро. Менять стоит, только если сеть блокирует дефолтный адрес.', value: String(chk.chk_probe_url || '') }
+			],
+			onSave: { type: 'controller', endpoint: 'music_service/radio-for-me', method: 'autoCheckSave' },
+			saveButton: { label: 'Сохранить', data: ['chk_enabled', 'chk_on_play', 'chk_idle', 'chk_orphans', 'chk_strikes', 'chk_idle_wait', 'chk_timeout', 'chk_pause', 'chk_limit', 'chk_retap', 'chk_stop_wait', 'chk_after_stop', 'chk_probe_url'] }
+		});
 
 		// v1.7.0: «О плагине» — в самом конце списка секций, с версией и датой релиза
 		const relDate = PLUGIN_RELEASE_DATE.split('-').reverse().join('.');
@@ -1013,6 +1074,8 @@ RadioForMe.prototype.deleteMarkedSave = function (payload) {
 // Очистка не чаще раза в минуту
 RadioForMe.prototype.sweepOrphans = function (stations) {
 	const self = this;
+	// v1.7.2: подчистка сирот под управлением настройки «Автоочистка сирот»
+	if (!self.readCheckCfg().chk_orphans) return;
 	const now = Date.now();
 	if (self._lastSweep && now - self._lastSweep < 60000) return;
 	if (!Array.isArray(stations) || !stations.length) {
@@ -1104,6 +1167,494 @@ RadioForMe.prototype.sweepOrphans = function (stations) {
 	} catch (e) {
 		self.logger.error('[radio-for-me] sweepOrphans: ' + e.message);
 	}
+};
+
+// v1.7.2: === Автопроверка станций ===
+// Триггеры: тап по станции (штраф за то, что не заиграла) и окно простоя
+// после загрузки; ручная кнопка проверки в разделе импорта остаётся как была.
+// Каждое действие начинается с пробы интернета: без сети штрафы не начисляются
+// и прогоны не начинаются («режим сети»). Прогон останавливается, если заиграла
+// музыка. Движок: GET-запрос, соединение обрывается сразу после заголовков —
+// эфир не читается, память и трафик не расходуются.
+
+// Настройки по умолчанию (config.json, ключи chk_*)
+const CHK_DEFAULTS = {
+	chk_enabled: true,   // главный выключатель автопроверки
+	chk_on_play: true,   // штраф станциям, которые не заиграли
+	chk_idle: true,      // проверка в простое после загрузки
+	chk_orphans: true,   // автоочистка осиротевших привязок в конце прогона
+	chk_strikes: 3,      // неудач до отправки в ИЗОЛЯТОР
+	chk_idle_wait: 3,    // минут тишины после загрузки перед прогоном
+	chk_timeout: 8,      // секунд на ответ потока
+	chk_pause: 2,        // секунд между станциями в прогоне
+	chk_limit: 0,        // максимум станций за прогон (0 — все)
+	chk_retap: 15,       // минут до «повторной неудачи» (штраф)
+	chk_after_stop: true, // прогон после настоящего останова воспроизведения
+	chk_stop_wait: 15,   // минут тишины после останова перед прогоном
+	chk_probe_url: 'http://ya.ru'
+};
+
+// Длительность ожидания «заиграла или нет» после тапа по станции
+const CHK_FAIL_WAIT = 12000;
+
+// Свежие настройки автопроверки: config.json поверх значений по умолчанию.
+// Кэш на 5 секунд: readCheckCfg вызывается на каждом pushState
+RadioForMe.prototype.readCheckCfg = function () {
+	const now = Date.now();
+	if (this._chkCache && this._chkCacheTs && now - this._chkCacheTs < 5000) return this._chkCache;
+	const c = this.readConfig();
+	const out = {};
+	for (const k in CHK_DEFAULTS) {
+		let v = c[k];
+		if (v === undefined || v === null || v === '') v = CHK_DEFAULTS[k];
+		if (k === 'chk_strikes' || k === 'chk_idle_wait' || k === 'chk_timeout' || k === 'chk_pause' || k === 'chk_limit' || k === 'chk_retap' || k === 'chk_stop_wait') {
+			const n = parseInt(v, 10);
+			v = isNaN(n) ? CHK_DEFAULTS[k] : n;
+		} else if (k === 'chk_probe_url') {
+			v = String(v);
+		} else {
+			v = !!v;
+		}
+		out[k] = v;
+	}
+	this._chkCache = out;
+	this._chkCacheTs = now;
+	return out;
+};
+
+// Проба интернета: один быстрый запрос. Любой ответ (даже 404) — сеть есть
+RadioForMe.prototype.probeInternet = function (cb) {
+	const u = this.readCheckCfg().chk_probe_url || CHK_DEFAULTS.chk_probe_url;
+	let settled = false;
+	const done = function (ok) { if (!settled) { settled = true; cb(ok); } };
+	try {
+		const mod = /^https:/i.test(u) ? https : http;
+		const req = mod.get(u, { timeout: 5000, headers: { 'User-Agent': 'VolumioRadio/1.0' } }, function (res) {
+			res.destroy();
+			done(true);
+		});
+		req.on('timeout', function () { req.destroy(); done(false); });
+		req.on('error', function () { done(false); });
+	} catch (e) {
+		done(false);
+	}
+};
+
+// Играет ли музыка: свежее состояние от socket.io, затем stateMachine;
+// если узнать нельзя — null, и вызывающий не рискует
+RadioForMe.prototype.isPlaying = function (cb) {
+	const now = Date.now();
+	if (this._lastPushTs && this._lastStatus && now - this._lastPushTs < 15000) {
+		return cb(this._lastStatus === 'play');
+	}
+	try {
+		const st = this.commandRouter.stateMachine.getState();
+		return cb(!!(st && st.status === 'play'));
+	} catch (e) {
+		return cb(null);
+	}
+};
+
+// Лёгкая проверка потока: GET, ответ обрывается после заголовков,
+// редиректы до трёх раз, таймаут из настроек
+RadioForMe.prototype.probeStream = function (uri, timeoutMs, cb, depth) {
+	const self = this;
+	const d = depth || 0;
+	let settled = false;
+	const finish = function (ok) { if (!settled) { settled = true; cb(ok); } };
+	try {
+		const mod = /^https:/i.test(uri) ? https : http;
+		const req = mod.get(uri, { timeout: timeoutMs, headers: { 'User-Agent': 'VolumioRadio/1.0', 'Icy-MetaData': '1' } }, function (res) {
+			const code = res.statusCode || 0;
+			const loc = res.headers.location;
+			if ((code === 301 || code === 302 || code === 307 || code === 308) && loc && d < 3) {
+				res.resume();
+				return self.probeStream(url.resolve(uri, loc), timeoutMs, cb, d + 1);
+			}
+			res.destroy();
+			finish(code >= 200 && code < 400);
+		});
+		req.on('timeout', function () { req.destroy(); finish(false); });
+		req.on('error', function () { finish(false); });
+	} catch (e) {
+		finish(false);
+	}
+};
+
+// Кэш uri станций: не читаем список на каждый pushState
+RadioForMe.prototype.stationUriSet = function (cb) {
+	const self = this;
+	if (self._uriCache && self._uriCacheTs && Date.now() - self._uriCacheTs < 30000) return cb(self._uriCache);
+	self.getNativeStations().then(function (st) {
+		const set = {};
+		st.forEach(function (s) { if (s && s.uri) set[String(s.uri).trim()] = true; });
+		self._uriCache = set;
+		self._uriCacheTs = Date.now();
+		cb(set);
+	}).fail(function () { cb({}); });
+};
+
+// Слежение за плеером: socket.io на localhost:3000
+RadioForMe.prototype.initPlayWatch = function () {
+	const self = this;
+	if (self._sock) return;
+	try {
+		let ioMod = null;
+		try { ioMod = require('/volumio/node_modules/socket.io-client'); }
+		catch (e1) { try { ioMod = require('socket.io-client'); } catch (e2) {} }
+		if (!ioMod) {
+			self.logger.warn('[radio-for-me] socket.io-client недоступен — штрафы при включении отключены');
+			return;
+		}
+		self._stateHandler = function (state) { self.onPlayerState(state); };
+		self._sock = ioMod.connect('http://localhost:3000');
+		self._sock.on('pushState', self._stateHandler);
+		self.logger.info('[radio-for-me] playWatch: слежу за состоянием плеера');
+	} catch (e) {
+		self.logger.error('[radio-for-me] initPlayWatch: ' + e.message);
+	}
+};
+
+// Обработка pushState: любое начало воспроизведения снимает висящую попытку —
+// пользователь переключился, а не станция умерла. Неиграющее состояние станции
+// запускает таймер: если музыка так и не началась, попытка фиксируется тихо.
+// Штраф — только при повторной неудаче той же станции в пределах окна повтора
+RadioForMe.prototype.onPlayerState = function (state) {
+	const self = this;
+	const uri = String((state && state.uri) || '').trim();
+	const status = String((state && state.status) || '');
+	self._lastPushTs = Date.now();
+	self._lastStatus = status;
+
+	const cfg = self.readCheckCfg();
+	if (!cfg.chk_enabled) return;
+
+	// «Режим сети» не вечен: через 10 минут снимается сам
+	if (self._networkMode && self._networkModeTs && Date.now() - self._networkModeTs > 600000) {
+		self._networkMode = false;
+		self._networkModeTs = 0;
+	}
+
+	// v1.7.4: настоящий останов — окно тишины; игра — таймер гасится
+	if (status === 'stop' && cfg.chk_after_stop) {
+		if (self._stopTimer) { try { clearTimeout(self._stopTimer); } catch (e) {} }
+		self._stopTimer = setTimeout(function () {
+			self._stopTimer = null;
+			self.runCheckRound('тишина после останова');
+		}, (cfg.chk_stop_wait || 15) * 60000);
+	}
+	if (status === 'play' && self._stopTimer) {
+		try { clearTimeout(self._stopTimer); } catch (e) {}
+		self._stopTimer = null;
+	}
+	if (status === 'play') {
+		// Заиграло что угодно: висящая попытка любой станции — не провал,
+		// пользователь просто переключился или музыка всё-таки началась
+		if (self._pendingFail) {
+			try { clearTimeout(self._pendingFail.timer); } catch (e) {}
+			self._pendingFail = null;
+		}
+		self._networkMode = false;
+		if (uri) {
+			self._lastPlayed = { uri: uri, ts: Date.now() };
+			self.onPlaySuccess(uri);
+		}
+		return;
+	}
+	if (!uri || !cfg.chk_on_play) return;
+	if (self._networkMode) return;
+	if (self._pendingFail && self._pendingFail.uri === uri) return;
+	// Станция только что играла: стоп/пауза — действие пользователя или конец
+	// эфира, а не провал подключения. Не считаем попыткой 5 минут после игры
+	const lp = self._lastPlayed;
+	if (lp && lp.uri === uri && Date.now() - lp.ts < 300000) return;
+	if (self._strikeCool && self._strikeCool[uri] && Date.now() - self._strikeCool[uri] < 15000) return;
+	self.stationUriSet(function (set) {
+		if (!set[uri]) return;
+		if (self._pendingFail && self._pendingFail.uri === uri) return;
+		self._pendingFail = { uri: uri, timer: setTimeout(function () {
+			self._pendingFail = null;
+			self.onPlayFail(uri);
+		}, CHK_FAIL_WAIT) };
+	});
+};
+
+// Станция заиграла: снимаем штрафы и след неудачи, выводим из ИЗОЛЯТОРА
+RadioForMe.prototype.onPlaySuccess = function (uri) {
+	const self = this;
+	self.stationUriSet(function (set) {
+		if (!set[uri]) return;
+		try {
+			const data = readDataFile();
+			const rec = findRecordByUri(uri) || ensureStationRec(data, uri, uri);
+			if (!rec) return;
+			let changed = 0;
+			let revived = false;
+			if (rec.strikes) { delete rec.strikes; changed++; }
+			if (rec.failTs) { delete rec.failTs; changed++; }
+			if (restoreRecCategory(rec, data)) { revived = true; changed++; }
+			if (changed) {
+				writeDataFile(data);
+				syncLabor(data);
+				if (revived) self.toast('success', 'Станция заиграла — выведена из ИЗОЛЯТОРА в прежнюю категорию');
+			}
+		} catch (e) {}
+	});
+};
+
+// Станция не заиграла: проба интернета, затем учёт попытки. Первая неудача —
+// тихая пометка. Штраф и тост — только если пользователь снова ткнул в ту же
+// станцию в пределах окна повтора и она опять не заиграла
+RadioForMe.prototype.onPlayFail = function (uri) {
+	const self = this;
+	self._strikeCool = self._strikeCool || {};
+	self._strikeCool[uri] = Date.now();
+	const cfg = self.readCheckCfg();
+	if (!cfg.chk_on_play) return;
+	self.probeInternet(function (net) {
+		if (!net) {
+			self._networkMode = true;
+			self._networkModeTs = Date.now();
+			self.logger.info('[radio-for-me] сети нет — попытка не учитывается');
+			return;
+		}
+		try {
+			const data = readDataFile();
+			self.getNativeStations().then(function (stations) {
+				const e = stations.filter(function (s) { return s && String(s.uri).trim() === uri; })[0];
+				const rec = findRecordByUri(uri) || ensureStationRec(data, uri, (e && e.name) || uri);
+				if (!rec) return;
+				const label = (e && e.name) || rec.name || uri;
+				const retapMs = (cfg.chk_retap || 15) * 60000;
+				const wasRecent = rec.failTs && (Date.now() - rec.failTs <= retapMs);
+				if (!wasRecent) {
+					rec.failTs = Date.now();
+					writeDataFile(data);
+					self.logger.info('[radio-for-me] станция не заиграла (первая попытка, без штрафа): ' + label);
+					return;
+				}
+				rec.strikes = (rec.strikes || 0) + 1;
+				rec.failTs = Date.now();
+				if (rec.strikes >= cfg.chk_strikes) {
+					delete rec.strikes;
+					delete rec.failTs;
+					quarantineMark(data, [{ name: label, uri: uri, category: rec.origCategory || rec.category || '' }]);
+					writeDataFile(data);
+					syncLabor(data);
+					self.toast('error', 'Станция «' + label + '» не заиграла ' + cfg.chk_strikes + ' раз(а) — переведена в ИЗОЛЯТОР');
+				} else {
+					writeDataFile(data);
+					self.toast('info', 'Станция «' + label + '» не заиграла. Штраф ' + rec.strikes + ' из ' + cfg.chk_strikes);
+				}
+			}).fail(function () {});
+		} catch (e) {
+			self.logger.error('[radio-for-me] onPlayFail: ' + e.message);
+		}
+	});
+};
+
+// Окно простоя: после загрузки ждём chk_idle_wait минут тишины и гоним прогон
+RadioForMe.prototype.scheduleIdleCheck = function () {
+	const self = this;
+	if (self._idleTimer) { clearTimeout(self._idleTimer); self._idleTimer = null; }
+	const cfg = self.readCheckCfg();
+	if (!cfg.chk_enabled || !cfg.chk_idle) return;
+	self._idleTimer = setTimeout(function () {
+		self._idleTimer = null;
+		self.runCheckRound('простое после загрузки');
+	}, (cfg.chk_idle_wait || 3) * 60000);
+	self.logger.info('[radio-for-me] автопроверка в простое запланирована через ' + (cfg.chk_idle_wait || 3) + ' мин');
+};
+
+// Старт прогона: не идёт ли уже проверка, играет ли музыка, есть ли интернет
+RadioForMe.prototype.runCheckRound = function (reason) {
+	const self = this;
+	if (self._checkRunning) {
+		self.logger.info('[radio-for-me] проверка уже идёт — пропуск');
+		return;
+	}
+	const cfg = self.readCheckCfg();
+	if (!cfg.chk_enabled) return;
+	self._checkRunning = true;
+	self.isPlaying(function (playing) {
+		if (playing !== false) {
+			self._checkRunning = false;
+			self.logger.info('[radio-for-me] автопроверка отменена — играет музыка или состояние неизвестно');
+			return;
+		}
+		self.probeInternet(function (net) {
+			if (!net) {
+				self._checkRunning = false;
+				self.logger.info('[radio-for-me] автопроверка отменена — нет интернета');
+				return;
+			}
+			self.checkRoundDo(cfg, reason);
+		});
+	});
+};
+
+// Сам прогон: ИЗОЛЯТОР первым, по одной станции, с паузами. Мёртвым — штраф,
+// набравшим порог — ИЗОЛЯТОР; живым из ИЗОЛЯТОРА — прежняя категория
+RadioForMe.prototype.checkRoundDo = function (cfg, reason) {
+	const self = this;
+	let current = [];
+	try {
+		const arr = JSON.parse(fs.readFileSync(FAVOURITES_FILE, 'utf8'));
+		if (Array.isArray(arr)) current = arr;
+	} catch (e) {}
+	if (!current.length) {
+		self._checkRunning = false;
+		self.toast('info', 'Список «МОИ РАДИО» пуст — проверять нечего');
+		return;
+	}
+	const data = readDataFile();
+	const dataMap = {};
+	for (const r of data.stations) {
+		if (!r || !r.uri) continue;
+		dataMap[String(r.uri).trim()] = r;
+		if (Array.isArray(r.alternates)) {
+			for (const a of r.alternates) dataMap[String(a).trim()] = r;
+		}
+	}
+	const quar = [];
+	const rest = [];
+	for (const e of current) {
+		const u = String((e && e.uri) || '').trim();
+		if (!u) continue;
+		const rec = dataMap[u];
+		if (rec && rec.category === QUARANTINE_CAT) quar.push(e);
+		else rest.push(e);
+	}
+	const limit = (cfg.chk_limit > 0) ? cfg.chk_limit : current.length;
+	const items = quar.concat(rest).slice(0, limit);
+	const timeoutMs = (cfg.chk_timeout || 8) * 1000;
+	const pauseMs = (cfg.chk_pause || 2) * 1000;
+	const threshold = cfg.chk_strikes || 3;
+
+	let idx = 0;
+	let touched = false;
+	let aliveN = 0;
+	let revived = 0;
+	let quarantined = 0;
+	let struck = 0;
+
+	const finish = function (aborted) {
+		if (touched) {
+			writeDataFile(data);
+			const synced = syncLabor(data);
+			if (synced) self.logger.info('[radio-for-me] библиотека синхронизирована: изменений ' + synced);
+		}
+		if (!aborted && cfg.chk_orphans) self.sweepOrphans(current);
+		let summary;
+		if (aborted) {
+			summary = 'Проверка прервана — играет музыка (обработано ' + idx + ' из ' + items.length + ')';
+		} else {
+			summary = 'Автопроверка (' + reason + '): живых ' + aliveN + ' из ' + items.length;
+			if (struck) summary += ', штрафов ' + struck;
+			if (revived) summary += ', вернулось из ИЗОЛЯТОРА ' + revived;
+			if (quarantined) summary += ', переведено в ИЗОЛЯТОР ' + quarantined;
+			summary += '.';
+		}
+		try {
+			const d2 = readDataFile();
+			d2.lastCheck = summary + ' (' + new Date().toLocaleString('ru-RU') + ')';
+			writeDataFile(d2);
+		} catch (e) {}
+		self.toast(aborted ? 'info' : 'success', summary);
+		self._checkRunning = false;
+	};
+
+	const nextOne = function () {
+		self.isPlaying(function (playing) {
+			if (playing !== false) { finish(true); return; }
+			if (idx >= items.length) { finish(false); return; }
+			const e = items[idx++];
+			const u = String(e.uri || '').trim();
+			const rec = dataMap[u];
+			const uris = [u];
+			if (rec && Array.isArray(rec.alternates)) {
+				for (const a of rec.alternates) {
+					const t = String(a).trim();
+					if (t && uris.indexOf(t) === -1) uris.push(t);
+				}
+			}
+			let i2 = 0;
+			const tryOne = function () {
+				if (i2 >= uris.length) {
+					touched = true;
+					if (rec) {
+						rec.strikes = (rec.strikes || 0) + 1;
+						struck++;
+						if (rec.strikes >= threshold) {
+							delete rec.strikes;
+							quarantineMark(data, [{ name: e.name || rec.name || u, uri: u, category: rec.origCategory || rec.category || '' }]);
+							quarantined++;
+						}
+					}
+					setTimeout(nextOne, pauseMs);
+					return;
+				}
+				self.probeStream(uris[i2], timeoutMs, function (ok) {
+					if (ok) {
+						aliveN++;
+						if (rec) {
+							if (rec.strikes) { delete rec.strikes; touched = true; }
+							if (restoreRecCategory(rec, data)) { revived++; touched = true; }
+						}
+						setTimeout(nextOne, pauseMs);
+					} else {
+						i2++;
+						tryOne();
+					}
+				});
+			};
+			tryOne();
+		});
+	};
+	nextOne();
+};
+
+// Сохранение секции «Автопроверка станций»
+RadioForMe.prototype.autoCheckSave = function (payload) {
+	const self = this;
+	const defer = libQ.defer();
+	try {
+		const f = self.commandRouter.pluginManager.getConfigurationFile(self.context, 'config.json');
+		let cfg = {};
+		try { cfg = JSON.parse(fs.readFileSync(f, 'utf8') || '{}'); } catch (e) {}
+		['chk_enabled', 'chk_on_play', 'chk_idle', 'chk_orphans'].forEach(function (k) {
+			if (payload[k] !== undefined) cfg[k] = !!self.plainValue(payload[k]);
+		});
+		const ranges = {
+			chk_strikes: [2, 3, 4, 5],
+			chk_idle_wait: [2, 3, 5, 10],
+			chk_timeout: [5, 8, 12],
+			chk_pause: [1, 2, 5],
+			chk_limit: [0, 10, 25, 50],
+			chk_retap: [5, 15, 30, 60],
+			chk_stop_wait: [5, 10, 15, 30]
+		};
+		Object.keys(ranges).forEach(function (k) {
+			if (payload[k] === undefined) return;
+			const n = parseInt(self.plainValue(payload[k]), 10);
+			if (ranges[k].indexOf(n) !== -1) cfg[k] = n;
+		});
+		if (payload.chk_probe_url !== undefined) {
+			const u = String(self.plainValue(payload.chk_probe_url) || '').trim();
+			if (/^https?:\/\//i.test(u)) cfg.chk_probe_url = u;
+			else self.toast('error', 'Пробный адрес должен начинаться с http:// или https:// — оставлен прежний');
+		}
+		fs.writeFileSync(f, JSON.stringify(cfg, null, 2));
+		self._chkCacheTs = 0;
+		self.toast('success', 'Настройки автопроверки сохранены. Откройте настройки заново (F5)');
+		self.scheduleIdleCheck();
+		defer.resolve({});
+	} catch (e) {
+		self.logger.error('[radio-for-me] autoCheckSave: ' + e.stack);
+		self.toast('error', 'Ошибка сохранения настроек автопроверки');
+		defer.reject(e);
+	}
+	return defer.promise;
 };
 
 // ---------- Обзор ----------
