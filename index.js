@@ -61,6 +61,10 @@
 // v2.0.9: экспорт JSON и M3U берёт категорию станции той же цепочкой, что и
 // интерфейс: categoryOf (ИЗОЛЯТОР, ручные назначения config.json, карта и записи
 // библиотеки stations.json), запасной источник — stations-data.json
+// v2.0.10: повторный тап по играющей станции (останов → снова та же станция
+// в течение 10 секунд) переключает на следующий поток цепочки — резерв по
+// кругу, с тостом и записью в журнал. Переключение сессионное: адрес в
+// нативном списке не переписывается, привязки категорий и логотипов не рвутся
 
 'use strict';
 
@@ -76,7 +80,7 @@ const IMAGES_DIR = path.join(__dirname, 'images');
 const LOGO_EXTS = ['png', 'ico', 'svg', 'jpg', 'gif'];
 
 // v1.7.0: версия и дата релиза — показываются в секции «О плагине»
-const PLUGIN_VERSION = 'v2.0.9'; // v2.0.9: экспорт учитывает ручные назначения категорий (config.json и библиотека)
+const PLUGIN_VERSION = 'v2.0.10'; // v2.0.10: повторный тап по станции — переключение на резервный поток
 const PLUGIN_RELEASE_DATE = '2026-12-06';
 // ---------- i18n (v2.0): русский и английский ----------
 // Словарь — в lang-en.js; переводятся только точные совпадения строк,
@@ -85,7 +89,9 @@ const PLUGIN_RELEASE_DATE = '2026-12-06';
 let CURRENT_LANG = 'en';
 let R_EN = {};
 try { R_EN = require('./lang-en'); } catch (e) { R_EN = {}; }
-const R_EN_PREFIX = [['Ошибка: ', 'Error: '], ['Файл не читается: ', 'Cannot read the file: '], ['Язык сохранён: ', 'Language saved: '], ['Категории сохранены. К удалению помечено: ', 'Categories saved. Marked for deletion: '], ['О плагине — ', 'About the plugin — ']];
+const R_EN_PREFIX = [['Ошибка: ', 'Error: '], ['Файл не читается: ', 'Cannot read the file: '], ['Язык сохранён: ', 'Language saved: '], ['Категории сохранены. К удалению помечено: ', 'Categories saved. Marked for deletion: '], ['О плагине — ', 'About the plugin — '],
+	['Переключено на резерв: ', 'Switched to backup: '],
+	['Возврат на основной поток: ', 'Back to primary stream: ']];
 const SUM_RULES = [
 	['Проверка прервана — играет музыка (обработано ', 'Check aborted — music is playing (processed '],
 	['Автопроверка (', 'Auto check ('],
@@ -1518,6 +1524,9 @@ const CHK_DEFAULTS = {
 // Длительность ожидания «заиграла или нет» после тапа по станции
 const CHK_FAIL_WAIT = 12000;
 
+// v2.0.10: окно повторного тапа (останов → снова та же станция), мс
+const TAP_SWITCH_WINDOW = 10000;
+
 // Свежие настройки автопроверки: config.json поверх значений по умолчанию.
 // Кэш на 5 секунд: readCheckCfg вызывается на каждом pushState
 RadioForMe.prototype.readCheckCfg = function () {
@@ -1851,6 +1860,9 @@ RadioForMe.prototype.onPlayerState = function (state) {
 	const status = String((state && state.status) || '');
 	self._lastPushTs = Date.now();
 	self._lastStatus = status;
+	self._lastStateUri = uri;
+	// v2.0.10: запоминаем, что остановилось — по этому распознаётся повторный тап
+	if (status === 'stop' && uri) self._lastStopped = { uri: uri, ts: Date.now() };
 
 	const cfg = self.readCheckCfg();
 	if (!cfg.chk_enabled) return;
@@ -1882,6 +1894,15 @@ RadioForMe.prototype.onPlayerState = function (state) {
 		}
 		self._networkMode = false;
 		if (uri) {
+			// v2.0.10: повторный тап — останов и снова та же станция в пределах
+			// окна: перебрасываем на следующий поток цепочки (основной → резервы)
+			const ls = self._lastStopped;
+			if (ls && ls.uri === uri) {
+				self._lastStopped = null;
+				if (!self._tapBusy && Date.now() - ls.ts <= TAP_SWITCH_WINDOW) {
+					self.tapSwitchBackup(uri);
+				}
+			}
 			self._lastPlayed = { uri: uri, ts: Date.now() };
 			self.onPlaySuccess(uri);
 		}
@@ -1926,6 +1947,81 @@ RadioForMe.prototype.onPlaySuccess = function (uri) {
 			}
 		} catch (e) {}
 	});
+};
+
+// v2.0.10: повторный тап по играющей станции — переброс на следующий поток
+// цепочки (основной → резервы, по кругу). Сессионное переключение: адрес в
+// нативном списке «Мои веб-радио» не переписывается — привязки категорий и
+// логотипов считаются от первичного адреса. У станций без резервов тап
+// остаётся без действий (только запись в журнал)
+RadioForMe.prototype.tapSwitchBackup = function (uri) {
+	const self = this;
+	self._tapBusy = true;
+	setTimeout(function () { self._tapBusy = false; }, 5000);
+	try {
+		const rec = findRecordByUri(uri);
+		if (!rec) { self.logger.info('[radio-for-me] тап-переключение: запись не найдена ' + uri); return; }
+		const chain = [String(rec.uri).trim()];
+		if (Array.isArray(rec.alternates)) {
+			for (const a of rec.alternates) {
+				const t = String(a).trim();
+				if (t && chain.indexOf(t) === -1) chain.push(t);
+			}
+		}
+		if (chain.length < 2) {
+			self.logger.info('[radio-for-me] тап-переключение: резервов нет — ' + (rec.name || uri));
+			return;
+		}
+		const cur = String(uri).trim();
+		let idx = chain.indexOf(cur);
+		if (idx === -1) idx = 0;
+		const next = (idx + 1) % chain.length;
+		const target = chain[next];
+		const label = rec.name || uri;
+		const isBack = next === 0;
+		self.playUriWithRetry(target, label, function (ok) {
+			if (ok) {
+				self.logger.info('[radio-for-me] тап-переключение: ' + label + ' → ' + target);
+				self.toast('success', (isBack ? 'Возврат на основной поток: ' : 'Переключено на резерв: ') + target);
+			} else {
+				self.logger.warn('[radio-for-me] тап-переключение не подтвердилось: ' + target);
+			}
+		});
+	} catch (e) {
+		self.logger.error('[radio-for-me] tapSwitchBackup: ' + e.message);
+	}
+};
+
+// v2.0.10: подача воспроизведения на заданный адрес с контролем по pushState:
+// если за 3,5 секунды адрес не сменился — повторная подача другим путём (socket)
+RadioForMe.prototype.playUriWithRetry = function (uri, label, cb) {
+	const self = this;
+	let done = false;
+	let i = 0;
+	const finish = function (ok) {
+		if (done) return;
+		done = true;
+		cb(ok);
+	};
+	const attempt = function () {
+		const at = i++;
+		try {
+			if (at > 0 && self._sock) {
+				self._sock.emit('play', { uri: uri, title: label, service: 'webradio' });
+			} else {
+				self.commandRouter.play({ uri: uri, service: 'webradio', title: label });
+			}
+		} catch (e) {
+			self.logger.error('[radio-for-me] play: ' + e.message);
+		}
+		setTimeout(function () {
+			if (done) return;
+			if (self._lastStateUri === uri) { finish(true); return; }
+			if (at < 1) attempt();
+			else finish(false);
+		}, 3500);
+	};
+	attempt();
 };
 
 // Станция не заиграла: проба интернета, затем учёт попытки. Первая неудача —
