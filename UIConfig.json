@@ -7,7 +7,7 @@
       "id": "section_import",
       "element": "section",
       "label": "Импорт плейлиста",
-      "icon": "fa-file-import",
+      "icon": "fa fa-arrow-circle-down",
       "onSave": {
         "type": "controller",
         "endpoint": "music_service/radio-for-me",
@@ -42,7 +42,7 @@
       "id": "section_check",
       "element": "section",
       "label": "Обслуживание списка",
-      "icon": "fa-refresh",
+      "icon": "fa fa-refresh",
       "content": [
         {
           "id": "check_button",
@@ -70,7 +70,7 @@
       "id": "section_export",
       "element": "section",
       "label": "Экспорт",
-      "icon": "fa-download",
+      "icon": "fa fa-download",
       "content": [
         {
           "id": "export_url",
@@ -104,7 +104,7 @@
       "id": "section_restore",
       "element": "section",
       "label": "Восстановление",
-      "icon": "fa-upload",
+      "icon": "fa fa-upload",
       "content": [
         {
           "id": "restore_button",

@@ -1,0 +1,328 @@
+{
+  "format": "radio-importer-data",
+  "version": 1,
+  "categories": [
+    {
+      "id": "FLAC Radio",
+      "label": "FLAC Radio"
+    }
+  ],
+  "stations": [
+    {
+      "name": "SECTOR | Indigo flac",
+      "uri": "http://89.223.45.5:8000/indigo-flac",
+      "category": "",
+      "logo": "/albumart?sourceicon=music_service/radio-for-me/images/SRIndigo.png"
+    },
+    {
+      "name": "SECTOR | Progressive Flac",
+      "uri": "http://89.223.45.5:8000/progressive-flac",
+      "category": "",
+      "logo": "/albumart?sourceicon=music_service/radio-for-me/images/SRProgressiv.png"
+    },
+    {
+      "name": "SECTOR | Geny FLAC",
+      "uri": "http://89.223.45.5:8000/geny-flac",
+      "category": "",
+      "logo": "/albumart?sourceicon=music_service/radio-for-me/images/SRGeny.png"
+    },
+    {
+      "name": "SECTOR | Space FLAC",
+      "uri": "http://89.223.45.5:8000/space-flac",
+      "category": "",
+      "logo": "/albumart?sourceicon=music_service/radio-for-me/images/SRSpace.png"
+    },
+    {
+      "name": "SECTOR | Next FLAC",
+      "uri": "http://89.223.45.5:8000/next-flac",
+      "category": "",
+      "logo": "/albumart?sourceicon=music_service/radio-for-me/images/SRNext.png"
+    },
+    {
+      "name": "SECTOR | Jazz FLAC",
+      "uri": "http://89.223.45.5:8000/jazz-flac",
+      "category": "",
+      "logo": "/albumart?sourceicon=music_service/radio-for-me/images/SRJazz.png"
+    },
+    {
+      "name": "SECTOR | Nota FLAC",
+      "uri": "http://89.223.45.5:8000/nota-flac",
+      "category": "",
+      "logo": "/albumart?sourceicon=music_service/radio-for-me/images/SRNota.png"
+    },
+    {
+      "name": "Radio Paradise — Global (FLAC)",
+      "uri": "http://stream.radioparadise.com/global-flac",
+      "category": "",
+      "logo": "/albumart?sourceicon=music_service/radio-for-me/images/RPGlobal.png"
+    },
+    {
+      "name": "Naim Jazz (FLAC)",
+      "uri": "http://mscp3.live-streams.nl:8340/jazz-flac.flac",
+      "category": "FLAC Radio",
+      "logo": "/albumart?sourceicon=music_service/radio-for-me/images/NaimJazz.png"
+    },
+    {
+      "name": "Sveriges Radio P2 — классика (FLAC)",
+      "uri": "https://live1.sr.se/p2-flac",
+      "category": "",
+      "logo": "/albumart?sourceicon=music_service/radio-for-me/images/SverigesRadioP2.png"
+    },
+    {
+      "name": "Radio Sputnik — андеграунд-хаус (FLAC)",
+      "uri": "https://radiosputnik.nl:8443/flac",
+      "category": "FLAC Radio",
+      "logo": "/albumart?sourceicon=music_service/radio-for-me/images/RadioSputnukNL.png"
+    },
+    {
+      "name": "Intense Radio — электро (FLAC)",
+      "uri": "http://secure.live-streams.nl/flac.flac",
+      "category": "",
+      "logo": "/albumart?sourceicon=music_service/radio-for-me/images/IntenseRadio.png"
+    },
+    {
+      "name": "Radio Paradise — Rock Mix (FLAC)",
+      "uri": "https://stream.radioparadise.com/rock-flac",
+      "category": "",
+      "logo": "/albumart?sourceicon=music_service/radio-for-me/images/RPRock.png"
+    },
+    {
+      "name": "Naim Classical (FLAC)",
+      "uri": "http://mscp3.live-streams.nl:8250/class-flac.flac",
+      "category": "FLAC Radio",
+      "logo": "/albumart?sourceicon=music_service/radio-for-me/images/NaimClassical.png"
+    },
+    {
+      "name": "Питер FM (320 kbps MP3)",
+      "uri": "http://78.140.208.20:8801/pfm_spb",
+      "category": "",
+      "logo": "/albumart?sourceicon=music_service/radio-for-me/images/PiterFM.png"
+    },
+    {
+      "name": "Radio Paradise — Main Mix (FLAC)",
+      "uri": "https://stream.radioparadise.com/flac",
+      "category": "",
+      "logo": "/albumart?sourceicon=music_service/radio-for-me/images/RPMain.png"
+    },
+    {
+      "name": "Европа Плюс (128 kbps MP3)",
+      "uri": "http://emgspb.hostingradio.ru/europaplusspb128.mp3",
+      "category": "",
+      "logo": "/albumart?sourceicon=music_service/radio-for-me/images/EuropaPlus.png"
+    },
+    {
+      "name": "Радио Шансон (128 kbps MP3, общий эфир)",
+      "uri": "http://chanson.hostingradio.ru:8041/chanson128.mp3",
+      "category": "",
+      "logo": "/albumart?sourceicon=music_service/radio-for-me/images/RadioShanson.png"
+    },
+    {
+      "name": "Frequence 3 — поп-рок (FLAC, Франция)",
+      "uri": "https://frequence3.net-radio.fr/frequence3.flac",
+      "category": "",
+      "logo": "/albumart?sourceicon=music_service/radio-for-me/images/Frequence3.png"
+    },
+    {
+      "name": "Radio Calico — рок и поп (FLAC)",
+      "uri": "https://stream.radio-calico.com/calico",
+      "category": "",
+      "logo": "/albumart?sourceicon=music_service/radio-for-me/images/RadioCalico.png"
+    },
+    {
+      "name": "Радио Максимум (128 kbps MP3, общий эфир)",
+      "uri": "http://maximum.hostingradio.ru/maximum128.mp3",
+      "category": "",
+      "logo": "/albumart?sourceicon=music_service/radio-for-me/images/RadioMaximum.png"
+    },
+    {
+      "name": "Радио Монте-Карло (160 kbps AAC)",
+      "uri": "http://montecarloreg.hostingradio.ru/spb.montecarlo160.aacp",
+      "category": "",
+      "logo": "/albumart?sourceicon=music_service/radio-for-me/images/RadioMonteCarlo.png"
+    },
+    {
+      "name": "Наше радио (128 kbps MP3)",
+      "uri": "http://nashe1.hostingradio.ru/nashespb128.mp3",
+      "category": "",
+      "logo": "/albumart?sourceicon=music_service/radio-for-me/images/NasheRadio.png"
+    },
+    {
+      "name": "Русское Радио (128 kbps MP3)",
+      "uri": "http://rusradioreg.hostingradio.ru/spb.rusradio128.mp3",
+      "category": "",
+      "logo": "/albumart?sourceicon=music_service/radio-for-me/images/RusskoeRadio.png"
+    },
+    {
+      "name": "Дорожное радио (128 kbps MP3)",
+      "uri": "http://emgregion.hostingradio.ru:8064/spb.dorognoe.mp3",
+      "category": "",
+      "logo": "/albumart?sourceicon=music_service/radio-for-me/images/DorojnoeRadio.png"
+    },
+    {
+      "name": "Ретро FM (128 kbps MP3)",
+      "uri": "http://emgspb.hostingradio.ru/retrofmspb128.mp3",
+      "category": "",
+      "logo": "/albumart?sourceicon=music_service/radio-for-me/images/RadioRetroFM.png"
+    },
+    {
+      "name": "Love Radio (128 kbps AAC)",
+      "uri": "http://microit.n340.com:9000/VgMv0WV17ZVx1uuo_12_love_128_reg_45",
+      "category": "",
+      "logo": "/albumart?sourceicon=music_service/radio-for-me/images/LoveRadio.png"
+    },
+    {
+      "name": "Радио Рекорд (320 kbps MP3)",
+      "uri": "http://radiorecord.hostingradio.ru/rr_spb",
+      "category": "",
+      "logo": "/albumart?sourceicon=music_service/radio-for-me/images/RecordRadio.png"
+    },
+    {
+      "name": "Радио Эрмитаж (256 kbps MP3)",
+      "uri": "http://hermitage.hostingradio.ru/hermitage128.mp3",
+      "category": "",
+      "logo": "/albumart?sourceicon=music_service/radio-for-me/images/RadioHermitage.png"
+    },
+    {
+      "name": "Новое Радио (128 kbps MP3)",
+      "uri": "http://emgregion.hostingradio.ru:8064/spb.novoe.mp3",
+      "category": "",
+      "logo": "/albumart?sourceicon=music_service/radio-for-me/images/NovoeRadio.png"
+    },
+    {
+      "name": "Радио Ваня (320 kbps MP3)",
+      "uri": "http://78.140.208.20:8801/rv_spb",
+      "category": "",
+      "logo": "/albumart?sourceicon=music_service/radio-for-me/images/RadioVania.png"
+    },
+    {
+      "name": "Радио Град Петров (96 kbps MP3)",
+      "uri": "http://stream.grad-petrov.ru:8093/mp3",
+      "category": "",
+      "logo": "/albumart?sourceicon=music_service/radio-for-me/images/GradPetrovRadio.png"
+    },
+    {
+      "name": "Радио МИР Санкт-Петербург (256 kbps MP3)",
+      "uri": "http://195.128.157.86:8000/Mir_SPB_Studio",
+      "category": "",
+      "logo": "/albumart?sourceicon=music_service/radio-for-me/images/RadioMir.png"
+    },
+    {
+      "name": "Studio 21 (128 kbps MP3)",
+      "uri": "http://emgregion.hostingradio.ru:8064/spb.s21.mp3",
+      "category": "",
+      "logo": "/albumart?sourceicon=music_service/radio-for-me/images/Studio21.png"
+    },
+    {
+      "name": "Радио Зенит (256 kbps MP3)",
+      "uri": "http://radiozenit.hostingradio.ru/radiozenit256.mp3",
+      "category": "",
+      "logo": "/albumart?sourceicon=music_service/radio-for-me/images/RadioZenit.png"
+    },
+    {
+      "name": "Радио Sputnik Санкт-Петербург (128 kbps MP3)",
+      "uri": "http://orig.video.ria.ru:8000/voicespb",
+      "category": "",
+      "logo": "/albumart?sourceicon=music_service/radio-for-me/images/RadioSputnik.png"
+    },
+    {
+      "name": "Радио Дача (128 kbps AAC)",
+      "uri": "http://microit.n340.com:9000/VgMv0WV17ZVx1uuo_12_dacha_128_reg_3375",
+      "category": "",
+      "logo": "/albumart?sourceicon=music_service/radio-for-me/images/RadioDacha.png"
+    },
+    {
+      "name": "Хит FM (128 kbps MP3)",
+      "uri": "http://hitfm.hostingradio.ru/hitfm128.mp3",
+      "category": "",
+      "logo": "/albumart?sourceicon=music_service/radio-for-me/images/RadioHitFM.png"
+    },
+    {
+      "name": "Радио Звезда (128 kbps MP3)",
+      "uri": "http://radio.mediacdn.ru/radio/zvezda/zvezda_128",
+      "category": "",
+      "logo": "/albumart?sourceicon=music_service/radio-for-me/images/RadioZvezda.png"
+    },
+    {
+      "name": "Радио Петербург (128 kbps MP3)",
+      "uri": "http://radio.5-tv.ru/radio.mp3",
+      "category": "",
+      "logo": "/albumart?sourceicon=music_service/radio-for-me/images/RadioPetertburg.png"
+    },
+    {
+      "name": "Радио Jazz (128 kbps MP3)",
+      "uri": "http://jazz128.streamr.ru/",
+      "category": "",
+      "logo": "/albumart?sourceicon=music_service/radio-for-me/images/RadioJazz.png"
+    },
+    {
+      "name": "DFM (128 kbps MP3, общий эфир)",
+      "uri": "https://dfm.hostingradio.ru/dfm128.mp3",
+      "category": "",
+      "logo": "/albumart?sourceicon=music_service/radio-for-me/images/DFMRadio.png"
+    },
+    {
+      "name": "Эльдорадио (128 kbps MP3)",
+      "uri": "http://emgspb.hostingradio.ru/eldoradio128.mp3",
+      "category": "",
+      "logo": "/albumart?sourceicon=music_service/radio-for-me/images/EldoRadio.png"
+    },
+    {
+      "name": "Радио Орфей (192 kbps MP3)",
+      "uri": "http://orfeyfm.hostingradio.ru:8034/orfeyfm192.mp3",
+      "category": "",
+      "logo": "/albumart?sourceicon=music_service/radio-for-me/images/RadioOrfey.png"
+    },
+    {
+      "name": "Business FM (128 kbps MP3)",
+      "uri": "http://bfmreg.hostingradio.ru/spb.bfm128.mp3",
+      "category": "",
+      "logo": "/albumart?sourceicon=music_service/radio-for-me/images/BusinessFM.png"
+    },
+    {
+      "name": "Авторадио (128 kbps MP3)",
+      "uri": "http://ic4.101.ru:8000/stream/air/aac/64/100",
+      "category": "",
+      "logo": "/albumart?sourceicon=music_service/radio-for-me/images/AvtoRadio.png"
+    },
+    {
+      "name": "Royal Radio (256 kbps MP3)",
+      "uri": "https://royalradio.space/986FM",
+      "category": "",
+      "logo": "/albumart?sourceicon=music_service/radio-for-me/images/RoyalRadio.png"
+    },
+    {
+      "name": "Radio Paradise — World/Etc Mix (FLAC)",
+      "uri": "https://stream.radioparadise.com/world-etc-flac",
+      "category": "",
+      "logo": "/albumart?sourceicon=music_service/radio-for-me/images/RPWorld.png"
+    },
+    {
+      "name": "Radio Paradise — Mellow Mix (FLAC)",
+      "uri": "https://stream.radioparadise.com/mellow-flac",
+      "category": "",
+      "logo": "/albumart?sourceicon=music_service/radio-for-me/images/RPMellow.png"
+    },
+    {
+      "name": "SECTOR | Terra FLAC",
+      "uri": "http://89.223.45.5:8000/terra-flac",
+      "category": "",
+      "logo": "/albumart?sourceicon=music_service/radio-for-me/images/SRTerra.png"
+    },
+    {
+      "name": "SECTOR | Zed FLAC",
+      "uri": "http://89.223.45.5:8000/zed-flac",
+      "category": "",
+      "logo": "/albumart?sourceicon=music_service/radio-for-me/images/SRZed.png"
+    },
+    {
+      "name": "Соловьёв LIVE FM",
+      "uri": "https://solovievfm.hostingradio.ru/solovievfm128.aacp",
+      "category": ""
+    },
+    {
+      "name": "Радио Маяк",
+      "uri": "https://icecast-vgtrk.cdnvideo.ru/mayakfm_mp3_192kbps",
+      "category": ""
+    }
+  ]
+}

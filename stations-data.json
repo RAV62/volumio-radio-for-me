@@ -32,7 +32,8 @@
       "uri": "https://stream.radioparadise.com/world-etc-flac",
       "name": "Radio Paradise — World/Etc Mix (FLAC)",
       "logo": "/albumart?sourceicon=music_service/radio-for-me/images/RPWorld.png",
-      "category": ""
+      "category": "",
+      "strikes": 1
     },
     {
       "uri": "http://jazz128.streamr.ru/",
@@ -52,7 +53,7 @@
     },
     {
       "uri": "http://89.223.45.5:8000/zed-flac",
-      "name": "SECTOR | Zed flac",
+      "name": "SECTOR | Zed FLAC",
       "logo": "/albumart?sourceicon=music_service/radio-for-me/images/SRZed.png"
     },
     {
@@ -94,13 +95,14 @@
     },
     {
       "uri": "http://89.223.45.5:8000/terra-flac",
-      "name": "SECTOR | Terra (FLAC, Россия)",
+      "name": "SECTOR | Terra FLAC",
       "logo": "/albumart?sourceicon=music_service/radio-for-me/images/SRTerra.png"
     },
     {
       "uri": "https://stream.radioparadise.com/flac",
       "name": "Radio Paradise — Main Mix (FLAC)",
-      "logo": "/albumart?sourceicon=music_service/radio-for-me/images/RPMain.png"
+      "logo": "/albumart?sourceicon=music_service/radio-for-me/images/RPMain.png",
+      "category": ""
     },
     {
       "uri": "http://78.140.208.20:8801/pfm_spb",
@@ -121,7 +123,11 @@
     {
       "uri": "https://stream.radioparadise.com/mellow-flac",
       "name": "Radio Paradise — Mellow Mix (FLAC)",
-      "logo": "/albumart?sourceicon=music_service/radio-for-me/images/RPMellow.png"
+      "logo": "/albumart?sourceicon=music_service/radio-for-me/images/RPMellow.png",
+      "category": "ИЗОЛЯТОР",
+      "origCategory": "",
+      "quarantinedAt": "2026-12-06T12:27:51.830Z",
+      "attempts": 1
     },
     {
       "uri": "http://secure.live-streams.nl/flac.flac",
@@ -166,7 +172,8 @@
     {
       "uri": "https://stream.radioparadise.com/rock-flac",
       "name": "Radio Paradise — Rock Mix (FLAC)",
-      "logo": "/albumart?sourceicon=music_service/radio-for-me/images/RPRock.png"
+      "logo": "/albumart?sourceicon=music_service/radio-for-me/images/RPRock.png",
+      "category": ""
     },
     {
       "uri": "http://emgspb.hostingradio.ru/retrofmspb128.mp3",
@@ -231,7 +238,12 @@
     {
       "uri": "http://radio.5-tv.ru/radio.mp3",
       "name": "Радио Петербург (128 kbps MP3)",
-      "logo": "/albumart?sourceicon=music_service/radio-for-me/images/RadioPetertburg.png"
+      "logo": "/albumart?sourceicon=music_service/radio-for-me/images/RadioPetertburg.png",
+      "origCategory": "",
+      "category": "ИЗОЛЯТОР",
+      "quarantinedAt": "2026-12-06T10:12:39.899Z",
+      "attempts": 3,
+      "strikes": 2
     },
     {
       "uri": "http://microit.n340.com:9000/VgMv0WV17ZVx1uuo_12_love_128_reg_45",
@@ -259,19 +271,9 @@
       "logo": "/albumart?sourceicon=music_service/radio-for-me/images/RadioZvezda.png"
     },
     {
-      "uri": "http://icecast-vgtrk.cdnvideo.ru/vestifm_mp3_192kbps",
-      "name": "Вести FM (192 kbps MP3, общий эфир)",
-      "logo": "/albumart?sourceicon=music_service/radio-for-me/images/VestiFM.png"
-    },
-    {
       "uri": "http://bfmreg.hostingradio.ru/spb.bfm128.mp3",
       "name": "Business FM (128 kbps MP3)",
       "logo": "/albumart?sourceicon=music_service/radio-for-me/images/BusinessFM.png"
-    },
-    {
-      "uri": "http://217.148.213.242:8000/256",
-      "name": "Радио Комсомольская правда Санкт-Петербург (256 kbps MP3)",
-      "logo": "/albumart?sourceicon=music_service/radio-for-me/images/KomsomolskayaPravda.png"
     },
     {
       "uri": "https://royalradio.space/986FM",
@@ -298,27 +300,6 @@
       "offList": true
     },
     {
-      "uri": "https://stream.radioclub80.cl:8032/stream.euro80flac",
-      "name": "Radio Club 80 — Euro FLAC (евро-хиты 80–90-х, FLAC 96 kHz)",
-      "alternates": [
-        "http://stream.radioclub80.cl:8030/stream.euro80flac"
-      ],
-      "category": "Radio Club 80"
-    },
-    {
-      "uri": "https://stream.radioclub80.cl:8022/retro80.flac24",
-      "name": "Radio Club 80 — Retro FLAC 192 kHz (ретро 80-х, hi-res FLAC)",
-      "alternates": [
-        "http://stream.radioclub80.cl:8020/retro80.flac24"
-      ],
-      "category": "Radio Club 80"
-    },
-    {
-      "uri": "http://stream.radioclub80.cl:9040/live.flac",
-      "name": "Radio Club 80 — Best Classic Rock FLAC (классик-рок, CD-качество)",
-      "category": "Radio Club 80"
-    },
-    {
       "uri": "https://stream.radioclub80.cl:10032/clasicoras",
       "name": "Radio Club 80 — Classic FLAC (классика 70–80-х, FLAC + метаданные)",
       "alternates": [
@@ -342,11 +323,6 @@
       "uri": "https://stream.radio-calico.com/calico",
       "name": "Radio Calico — рок и поп (FLAC)",
       "logo": "/albumart?sourceicon=music_service/radio-for-me/images/RadioCalico.png"
-    },
-    {
-      "uri": "https://radio.rtr.spb.ru/live1",
-      "name": "Радио России Санкт-Петербург (64 kbps MP3)",
-      "logo": "/albumart?sourceicon=music_service/radio-for-me/images/Rossia.png"
     },
     {
       "uri": "http://dancewave.online/dance.flac.ogg",
@@ -379,14 +355,16 @@
       "offList": true
     },
     {
-      "uri": "https://stream.radioclub80.cl:8042/baladas80.flac",
-      "name": "Radio Club 80 — Ballads FLAC (медленные баллады, FLAC)",
-      "alternates": [
-        "http://stream.radioclub80.cl:8040/baladas80.flac"
-      ],
-      "category": "Radio Club 80"
+      "uri": "https://solovievfm.hostingradio.ru/solovievfm128.aacp",
+      "name": "Соловьёв LIVE FM",
+      "logo": "/albumart?sourceicon=music_service/radio-for-me/images/SolovievFM.png"
+    },
+    {
+      "uri": "https://icecast-vgtrk.cdnvideo.ru/mayakfm_mp3_192kbps",
+      "name": "Радио Маяк",
+      "logo": "/albumart?sourceicon=music_service/radio-for-me/images/Mayak.png"
     }
   ],
   "lastImport": "Резервов задействовано: 2. Загружено станций: 62. В ИЗОЛЯТОР переведено: 1 — Radio Club 80 — Movie Sound FLAC (саундтреки, FLAC) (04.12.2026, 15:28:14)",
-  "lastCheck": "Проверка прервана — играет музыка (обработано 33 из 60) (04.12.2026, 22:13:16)"
+  "lastCheck": "Автопроверка (простое после загрузки): живых 50 из 53, штрафов 3, переведено в ИЗОЛЯТОР 1. (06.12.2026, 15:28:03)"
 }
