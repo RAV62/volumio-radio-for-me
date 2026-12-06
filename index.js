@@ -64,7 +64,7 @@ const IMAGES_DIR = path.join(__dirname, 'images');
 const LOGO_EXTS = ['png', 'ico', 'svg', 'jpg', 'gif'];
 
 // v1.7.0: версия и дата релиза — показываются в секции «О плагине»
-const PLUGIN_VERSION = 'v2.0.3'; // v2.0.3: ИЗОЛЯТОР -> QUARANTINE, сводки, тосты восстановления
+const PLUGIN_VERSION = 'v2.0.4'; // v2.0.4: журнал untranslated без имён станций, тост удаления через tStr
 const PLUGIN_RELEASE_DATE = '2026-12-06';
 // ---------- i18n (v2.0): русский и английский ----------
 // Словарь — в lang-en.js; переводятся только точные совпадения строк,
@@ -109,13 +109,49 @@ function tStr(s) {
 		for (let i = 0; i < SUM_RULES.length; i++) s2 = s2.split(SUM_RULES[i][0]).join(SUM_RULES[i][1]);
 		if (s2 !== k) return s2;
 	}
+	// v2.0.4: в журнал не попадают имена станций и категорий (из stations.json
+	// и нативного списка «Мои веб-радио») — только настоящие непереведённые строки
 	if (k && !tStr._miss[k] && /[\u0400-\u04FF]/.test(k)) {
-		tStr._miss[k] = 1;
-		try { fs.appendFileSync(path.join(__dirname, 'untranslated.txt'), k + '\n'); } catch (e) {}
+		tStr.refreshKnownNames();
+		if (tStr._knownOk !== false && !tStr._knownNames.has(k) && !tStr._learnedNames.has(k)) {
+			tStr._miss[k] = 1;
+			try { fs.appendFileSync(path.join(__dirname, 'untranslated.txt'), k + '\n'); } catch (e) {}
+		}
 	}
 	return k;
 }
 tStr._miss = {};
+// v2.0.4: известные имена (станции и категории) — фильтр журнала untranslated.txt.
+// Два набора: _knownNames — из stations.json (обновляется по времени файла),
+// _learnedNames — выученные из нативного списка «Мои веб-радио» (живут постоянно,
+// перечитывание stations.json их не затирает).
+tStr._knownNames = new Set();
+tStr._learnedNames = new Set();
+tStr._knownOk = null;
+tStr._knownMtime = 0;
+tStr.refreshKnownNames = function () {
+	try {
+		const st = fs.statSync(STATIONS_FILE);
+		if (st.mtimeMs === tStr._knownMtime) return;
+		const data = JSON.parse(fs.readFileSync(STATIONS_FILE, 'utf8') || '{}');
+		const names = new Set();
+		(data.categories || []).forEach(function (c) { if (c && c.label) names.add(String(c.label)); if (c && c.name) names.add(String(c.name)); });
+		(data.stations || []).forEach(function (s) { if (s && s.name) names.add(String(s.name)); });
+		['ИЗОЛЯТОР', 'Без категории', 'Все станции'].forEach(function (n) { names.add(n); });
+		tStr._knownNames = names;
+		tStr._knownMtime = st.mtimeMs;
+		tStr._knownOk = true;
+	} catch (e) {
+		tStr._knownOk = false;
+	}
+};
+tStr.learnKnownNames = function (items) {
+	try {
+		(Array.isArray(items) ? items : []).forEach(function (s) {
+			if (s && s.name) tStr._learnedNames.add(String(s.name));
+		});
+	} catch (e) {}
+};
 RadioForMe.prototype.applyLanguage = function () {
 	// v2.0: автоматики нет — по умолчанию English, явный выбор из настроек
 	CURRENT_LANG = (this.config && String(this.config.ui_lang || '').toLowerCase() === 'ru') ? 'ru' : 'en';
@@ -1129,7 +1165,7 @@ RadioForMe.prototype.saveCategories = function (data) {
 			const pend = sd.pendingDelete;
 			const encs = Object.keys(pend);
 			if (!encs.length) {
-				self.toast('info', 'Выключатель «Подтверждаю удаление» включён, но помеченных станций нет — выключите его');
+				self.toast('info', tStr('Выключатель «Подтверждаю удаление» включён, но помеченных станций нет — выключите его'));
 			} else {
 				const stale = encs.filter(function (e) {
 					return typeof pend[e] !== 'number' || nowTs - pend[e] > 60000;
@@ -1929,6 +1965,8 @@ RadioForMe.prototype.getNativeStations = function () {
 	const defer = libQ.defer();
 	try {
 		self.commandRouter.playListManager.getMyWebRadioContent().then(function (data) {
+			// v2.0.4: узнаём имена нативного списка — они не должны попадать в журнал
+			try { tStr.learnKnownNames(data); } catch (e) {}
 			defer.resolve(Array.isArray(data) ? data : []);
 		}).fail(function (e) {
 			self.logger.error('[radio-for-me] getMyWebRadioContent: ' + e);

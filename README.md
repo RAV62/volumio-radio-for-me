@@ -3,7 +3,7 @@
 Плагин для Volumio 3: категории и логотипы поверх нативных «Мои веб-радио» /
 My Web Radio, импорт станций, автопроверка живости, экспорт и восстановление.
 
-Версия: v2.0.3 (2026-12-06). Язык интерфейса: русский / English.
+Версия: v2.0.4 (2026-12-06). Язык интерфейса: русский / English.
 
 ---
 
@@ -190,6 +190,9 @@ in two places.
 
 ## Version history (кратко)
 
+- **v2.0.4** — untranslated.txt no longer logs station/category names
+  (known names come from stations.json and the native My Web Radio list,
+  refreshed automatically after import); the deletion toast is now translated.
 - **v2.0.3** — ИЗОЛЯТОР → QUARANTINE in the English UI; summaries and restore
   toasts translated; untranslated.txt logs Cyrillic lines only;
   lang-debug.txt no longer written.
