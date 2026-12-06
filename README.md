@@ -3,7 +3,7 @@
 Плагин для Volumio 3: категории и логотипы поверх нативных «Мои веб-радио» /
 My Web Radio, импорт станций, автопроверка живости, экспорт и восстановление.
 
-Версия: v2.0.5 (2026-12-06). Язык интерфейса: русский / English.
+Версия: v2.0.6 (2026-12-06). Язык интерфейса: русский / English.
 
 ---
 
@@ -22,6 +22,9 @@ My Web Radio, импорт станций, автопроверка живост
 - **Экспорт и восстановление** — M3U-плейлист, JSON-выгрузка и ZIP-архив
   (станции, категории, логотипы, резервы, настройки). Архив сам записывается
   на все подключённые флешки; восстановление — из любого найденного источника.
+- **Обновление в один клик** — секция «Обновления» в настройках: проверка
+  версии с датой релиза на GitHub и обновление файлов кода кнопкой;
+  данные плагина операция не трогает.
 - **Два языка интерфейса** — выбор в настройках плагина (по умолчанию English).
 
 ### Что где хранится
@@ -60,11 +63,25 @@ My Web Radio, импорт станций, автопроверка живост
 
 **2. Обновление до новой версии (данные не трогаются):**
 
+основной путь — в интерфейсе: Настройки плагина → секция «Обновления» →
+«Проверить обновления» (покажет версию и дату релиза на GitHub) → «Обновить»
+→ перезапуск Volumio в секции «Обслуживание». Заменяются только файлы кода
+(`index.js`, `lang-en.js`, `package.json`, `README.md`, `.gitignore`);
+станции, категории, логотипы и настройки остаются на месте.
+
+Запасной путь — через SSH (если GitHub недоступен из плагина):
+
     ssh volumio@volumio.local
 
     cd /data/plugins/music_service/radio-for-me
+    sudo git stash -u          # спрятать живые данные, если гит просит
     sudo git pull
+    sudo git checkout stash@{0} -- stations.json stations-data.json config.json images 2>/dev/null || true
+    sudo git stash drop 2>/dev/null || true
     sudo systemctl restart volumio
+
+После пуша новой версии в репозиторий убедитесь, что в `package.json`
+заполнены `version` и `releaseDate` — их читает кнопка «Проверить обновления».
 
 **3. Установка с переносом своих данных** (если библиотека уже была собрана):
 сначала выполните шаг 1, затем — до запуска Volumio — верните свои данные
@@ -134,6 +151,9 @@ ZIP-архивы и tar-бэкапы; `.gitignore` исключает `stations.
 - **Export and restore** — M3U playlist, JSON dump and a ZIP archive
   (stations, categories, logos, backups, settings). The archive is written
   to all connected USB drives automatically; restore from any found source.
+- **One-click updates** — the "Updates" section in settings: version check
+  with the GitHub release date, and code-file updates by a button;
+  plugin data is never touched by the operation.
 - **Two interface languages** — chosen in the plugin settings (English
   by default).
 
@@ -173,11 +193,26 @@ in Settings → Plugins → Radio for Me.
 
 **2. Updating to a new version (your data is not touched):**
 
+the primary way is in the UI: plugin settings → the "Updates" section →
+"Check for updates" (shows the version and release date on GitHub) →
+"Update" → restart Volumio in the Maintenance section. Only code files are
+replaced (`index.js`, `lang-en.js`, `package.json`, `README.md`, `.gitignore`);
+stations, categories, logos and settings stay in place.
+
+The fallback way is via SSH (if GitHub is unreachable from the plugin):
+
     ssh volumio@volumio.local
 
     cd /data/plugins/music_service/radio-for-me
+    sudo git stash -u          # hide live data if git insists
     sudo git pull
+    sudo git checkout stash@{0} -- stations.json stations-data.json config.json images 2>/dev/null || true
+    sudo git stash drop 2>/dev/null || true
     sudo systemctl restart volumio
+
+After pushing a new version to the repository, make sure `package.json`
+has `version` and `releaseDate` filled in — the "Check for updates"
+button reads both.
 
 **3. Installation with your own data carried over** (if the library was
 already built): do step 1 first, then — before starting Volumio — put your
@@ -235,6 +270,9 @@ in two places.
 
 ## Version history (кратко)
 
+- **v2.0.6** — секция «Обновления» в настройках: проверка версии и даты
+  релиза на GitHub, обновление в один клик (заменяются только файлы кода,
+  данные плагина не участвуют); словарь дополнен переводами секции.
 - **v2.0.5** — снимок нативного списка «Мои веб-радио» живёт в папке плагина
   (native-my-web-radio.json) и обновляется после каждого изменения списка
   (импорт, проверка, чистка дублей, восстановление); самозасев на чистой
