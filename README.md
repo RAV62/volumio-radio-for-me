@@ -3,7 +3,7 @@
 Плагин для Volumio 3: категории и логотипы поверх нативных «Мои веб-радио» /
 My Web Radio, импорт станций, автопроверка живости, экспорт и восстановление.
 
-Версия: v2.0.4 (2026-12-06). Язык интерфейса: русский / English.
+Версия: v2.0.5 (2026-12-06). Язык интерфейса: русский / English.
 
 ---
 
@@ -30,6 +30,7 @@ My Web Radio, импорт станций, автопроверка живост
 |---|---|
 | stations.json | радио-библиотека: категории, привязки логотипов |
 | stations-data.json | расширенные данные: резервы, ИЗОЛЯТОР, сводки |
+| native-my-web-radio.json | снимок нативного списка «Мои веб-радио» (обновляется плагином сам) |
 | spb.json | набор станций по умолчанию |
 | config.json | настройки плагина (язык, автопроверка) |
 | images/ | логотипы станций и картинки категорий |
@@ -48,6 +49,7 @@ My Web Radio, импорт станций, автопроверка живост
     ssh volumio@volumio.local
 
     sudo systemctl stop volumio
+    sudo mkdir -p /data/plugins/music_service   # на чистой системе каталога ещё нет
     cd /data/plugins/music_service
     sudo git clone https://github.com/RAV62/volumio-radio-for-me.git radio-for-me
     sudo chown -R volumio:volumio radio-for-me
@@ -71,6 +73,7 @@ My Web Radio, импорт станций, автопроверка живост
     cd /data/plugins/music_service/radio-for-me
     sudo cp /путь/к/бэкапу/stations.json      .
     sudo cp /путь/к/бэкапу/stations-data.json .
+    sudo cp /путь/к/бэкапу/native-my-web-radio.json .
     sudo cp /путь/к/бэкапу/spb.json           .
     sudo cp /путь/к/бэкапу/config.json        .
     sudo rm -rf images
@@ -83,6 +86,25 @@ My Web Radio, импорт станций, автопроверка живост
     cd /data/plugins/music_service/radio-for-me
     node --check index.js && echo OK
     grep -o "v2\.[0-9.]*" index.js | head -1   # версия кода
+
+### Состав репозитория
+
+В репозитории — только код и один ZIP-архив с библиотекой:
+`radio-images-backup.zip` (станции, категории, логотипы, настройки,
+снимок нативного списка). Имя совпадает с живым архивом — свежая
+копия кладётся поверх старой без переименования. Живые данные в гит не попадают — их несут
+ZIP-архивы и tar-бэкапы; `.gitignore` исключает `stations.json`,
+`stations-data.json`, `config.json`, `native-my-web-radio.json`,
+`export-my-radio.*`, `radio-images-backup.zip`, `images/`, журналы и `*.bak`.
+
+После свежей установки библиотеку целиком возвращает архив из репозитория:
+Настройки плагина → «Восстановление из архива» → источник
+«Volumio (папка плагина)» → «Поиск» → выбрать архив → «Восстановить».
+Обновить архив в репозитории: сделать экспорт на устройстве и скопировать
+свежий `radio-images-backup.zip` поверх старого в папку репозитория;
+при первом добавлении — `git add -f` (файл стоит в `.gitignore` — так
+защищён живой архив на устройстве; после `-f` файл считается
+отслеживаемым, и игнор на него не действует), затем `git commit` + `git push`.
 
 ### Резервная копия
 
@@ -121,6 +143,7 @@ My Web Radio, импорт станций, автопроверка живост
 |---|---|
 | stations.json | radio library: categories, logo bindings |
 | stations-data.json | extended data: backup streams, quarantine, summaries |
+| native-my-web-radio.json | snapshot of the native My Web Radio list (updated by the plugin) |
 | spb.json | default station set |
 | config.json | plugin settings (language, auto checks) |
 | images/ | station logos and category images |
@@ -139,6 +162,7 @@ SSH access to the device is required (default login and password: volumio).
     ssh volumio@volumio.local
 
     sudo systemctl stop volumio
+    sudo mkdir -p /data/plugins/music_service   # на чистой системе каталога ещё нет
     cd /data/plugins/music_service
     sudo git clone https://github.com/RAV62/volumio-radio-for-me.git radio-for-me
     sudo chown -R volumio:volumio radio-for-me
@@ -162,6 +186,7 @@ data back from a backup:
     cd /data/plugins/music_service/radio-for-me
     sudo cp /path/to/backup/stations.json      .
     sudo cp /path/to/backup/stations-data.json .
+    sudo cp /path/to/backup/native-my-web-radio.json .
     sudo cp /path/to/backup/spb.json           .
     sudo cp /path/to/backup/config.json        .
     sudo rm -rf images
@@ -174,6 +199,26 @@ data back from a backup:
     cd /data/plugins/music_service/radio-for-me
     node --check index.js && echo OK
     grep -o "v2\.[0-9.]*" index.js | head -1   # code version
+
+### Repository contents
+
+The repository contains code only, plus one ZIP archive with the
+library: `radio-images-backup.zip` (stations, categories, logos,
+settings, native list snapshot). The name matches the live archive,
+so a fresh copy goes over the old one without renaming. Live data never reaches git — it lives
+in ZIP archives and tar backups; `.gitignore` excludes `stations.json`,
+`stations-data.json`, `config.json`, `native-my-web-radio.json`,
+`export-my-radio.*`, `radio-images-backup.zip`, `images/`, logs and `*.bak`.
+
+After a fresh install, the archive from the repository restores the
+whole library: plugin settings → "Restore from archive" → source
+"Volumio (plugin folder)" → "Search" → pick the archive → "Restore".
+To refresh the archive in the repository: make an export on the device
+and copy the fresh `radio-images-backup.zip` over the old one in the
+repository folder; add it with `git add -f` the first time (the file
+is listed in `.gitignore` to protect the live archive on the device;
+after `-f` the file is tracked and the ignore rule no longer applies),
+then `git commit` + `git push`.
 
 ### Backup
 
@@ -190,6 +235,11 @@ in two places.
 
 ## Version history (кратко)
 
+- **v2.0.5** — снимок нативного списка «Мои веб-радио» живёт в папке плагина
+  (native-my-web-radio.json) и обновляется после каждого изменения списка
+  (импорт, проверка, чистка дублей, восстановление); самозасев на чистой
+  системе — сначала из снимка, затем посев из библиотеки; в репозитории —
+  только код и ZIP-архив (.gitignore исключает живые данные).
 - **v2.0.4** — untranslated.txt no longer logs station/category names
   (known names come from stations.json and the native My Web Radio list,
   refreshed automatically after import); the deletion toast is now translated.

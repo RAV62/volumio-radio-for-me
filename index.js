@@ -49,6 +49,12 @@
 // значений не передают — потому и выходил тост «выберите источник»
 // v2.0: полный перевод интерфейса; словарь — в lang-en.js;
 // по умолчанию English, явный выбор — в секции «Язык интерфейса»)
+// v2.0.5: снимок нативного списка «Мои веб-радио» (native-my-web-radio.json) живёт
+// в папке плагина и обновляется после каждого изменения списка; самозасев
+// на чистой системе — сначала из снимка, затем посев из библиотеки stations.json
+// v2.0.6: секция «Обновления» — проверка версии и установка обновления с GitHub;
+// обновляются только файлы кода (index.js, lang-en.js, package.json, README.md,
+// .gitignore), данные плагина физически не участвуют в операции
 
 'use strict';
 
@@ -64,7 +70,7 @@ const IMAGES_DIR = path.join(__dirname, 'images');
 const LOGO_EXTS = ['png', 'ico', 'svg', 'jpg', 'gif'];
 
 // v1.7.0: версия и дата релиза — показываются в секции «О плагине»
-const PLUGIN_VERSION = 'v2.0.4'; // v2.0.4: журнал untranslated без имён станций, тост удаления через tStr
+const PLUGIN_VERSION = 'v2.0.6'; // v2.0.6: секция «Обновления» — проверка и установка обновления с GitHub
 const PLUGIN_RELEASE_DATE = '2026-12-06';
 // ---------- i18n (v2.0): русский и английский ----------
 // Словарь — в lang-en.js; переводятся только точные совпадения строк,
@@ -858,6 +864,31 @@ RadioForMe.prototype.getUIConfig = function () {
 
 		// v1.7.0: «О плагине» — в самом конце списка секций, с версией и датой релиза
 		const relDate = PLUGIN_RELEASE_DATE.split('-').reverse().join('.');
+
+		// v2.0.6: секция «Обновления» — перед «О плагине»
+		const upInfo = (function () {
+			try {
+				const f = self.commandRouter.pluginManager.getConfigurationFile(self.context, 'config.json');
+				const cfg = JSON.parse(fs.readFileSync(f, 'utf8') || '{}');
+				return (cfg && cfg.upd_github && cfg.upd_github.version) ? cfg.upd_github : null;
+			} catch (e) { return null; }
+		})();
+		const upNote = upInfo
+			? tStr('На GitHub: ') + upInfo.version + (upInfo.date ? tStr(' от ') + upInfo.date.split('-').reverse().join('.') : '')
+			: tStr('ещё не проверяли');
+		uiconf.sections.push({
+			id: 'radio_library_section_updates',
+			element: 'section',
+			label: tStr('Обновления'),
+			icon: 'fa fa-refresh',
+			description: tStr('Обновление из GitHub заменяет только файлы кода: станции, категории, логотипы и настройки не затрагиваются. «Проверить обновления» сравнивает установленную версию с версией в репозитории и показывает дату релиза, «Обновить» — заменяет файлы кода и просит перезапустить Volumio в секции «Обслуживание».'),
+			content: [
+				{ id: 'upd_local_ver', type: 'text', element: 'text', label: tStr('Установлена'), description: PLUGIN_VERSION + tStr(' от ') + relDate },
+				{ id: 'upd_github_ver', type: 'text', element: 'text', label: tStr('На GitHub'), description: upNote },
+				{ id: 'upd_check_btn', type: 'button', element: 'button', label: tStr('Проверить обновления'), value: tStr('Проверить обновления'), onClick: { type: 'controller', endpoint: 'music_service/radio-for-me', method: 'checkUpdates' } },
+				{ id: 'upd_install_btn', type: 'button', element: 'button', label: tStr('Обновить'), value: tStr('Обновить'), onClick: { type: 'controller', endpoint: 'music_service/radio-for-me', method: 'updateNow' } }
+			]
+		});
 		uiconf.sections.push({
 			id: 'radio_library_section_info',
 			element: 'section',
@@ -1565,6 +1596,207 @@ RadioForMe.prototype.probeStream = function (uri, timeoutMs, cb, depth) {
 	}
 };
 
+// v2.0.6: секция «Обновления» — проверка и установка обновления с GitHub
+// Скачиваем package.json репозитория (raw) и сравниваем версии; обновление —
+// git checkout только файлов кода, данные плагина не затрагиваются
+RadioForMe.prototype.fetchText = function (u, cb, depth) {
+	const self = this;
+	let settled = false;
+	const done = function (err, txt) { if (!settled) { settled = true; cb(err, txt); } };
+	try {
+		const mod = /^https:/i.test(u) ? https : http;
+		const req = mod.get(u, { timeout: 10000, headers: { 'User-Agent': 'VolumioRadio/1.0' } }, function (res) {
+			const code = res.statusCode || 0;
+			if ((code === 301 || code === 302 || code === 307 || code === 308) && res.headers.location && (depth || 0) < 3) {
+				res.resume();
+				return self.fetchText(url.resolve(u, res.headers.location), cb, (depth || 0) + 1);
+			}
+			let buf = '';
+			res.setEncoding('utf8');
+			res.on('data', function (c) { buf += c; if (buf.length > 262144) req.destroy(); });
+			res.on('end', function () { if (code >= 200 && code < 300) done(null, buf); else done(new Error('HTTP ' + code)); });
+			res.on('error', function () { done(new Error('read')); });
+		});
+		req.on('timeout', function () { req.destroy(); done(new Error('timeout')); });
+		req.on('error', function (e) { done(e); });
+	} catch (e) {
+		done(e);
+	}
+};
+
+// Ссылка на raw-файлы репозитория и имя ветки — из локального git (клона);
+// если папка не git — оба значения пустые, работают типовые ветки master/main
+RadioForMe.prototype.updRemote = function (cb) {
+	try {
+		require('child_process').exec('git remote get-url origin && git rev-parse --abbrev-ref HEAD', { cwd: __dirname, timeout: 8000 }, function (err, so) {
+			let repo = '', br = '';
+			if (!err) {
+				const parts = String(so || '').trim().split(/\r?\n/);
+				const m = String(parts[0] || '').match(/github\.com[:\/]([^\/]+)\/([^\/]+?)(\.git)?\/?$/i);
+				if (m) repo = m[1] + '/' + m[2];
+				br = (parts[1] || '').trim();
+			}
+			cb(repo ? 'https://raw.githubusercontent.com/' + repo + '/' : '', /^[A-Za-z0-9._\/-]+$/.test(br) ? br : '');
+		});
+	} catch (e) {
+		cb('', '');
+	}
+};
+
+// Сравнение версий vX.Y.Z: 1 — a новее, -1 — b новее, 0 — равны
+function vcmp(a, b) {
+	const par = function (v) {
+		const n = String(v || '').trim().replace(/^v/i, '').split('.').slice(0, 3).map(function (x) { return parseInt(x, 10) || 0; });
+		while (n.length < 3) n.push(0);
+		return n;
+	};
+	const x = par(a), y = par(b);
+	for (let i = 0; i < 3; i++) { if (x[i] > y[i]) return 1; if (x[i] < y[i]) return -1; }
+	return 0;
+}
+
+RadioForMe.prototype.saveUpdInfo = function (info) {
+	try {
+		const f = this.commandRouter.pluginManager.getConfigurationFile(this.context, 'config.json');
+		let cfg = {};
+		try { cfg = JSON.parse(fs.readFileSync(f, 'utf8') || '{}'); } catch (e) {}
+		cfg.upd_github = info;
+		fs.writeFileSync(f, JSON.stringify(cfg, null, 2) + '\n');
+	} catch (e) {}
+};
+
+// Проверка обновлений: версия и дата релиза — из package.json репозитория
+RadioForMe.prototype.checkUpdates = function () {
+	const self = this;
+	const rawBase = 'https://raw.githubusercontent.com/RAV62/volumio-radio-for-me/';
+	self.updRemote(function (base, branch) {
+		const urls = [];
+		const bases = base ? [base, rawBase] : [rawBase];
+		const brs = branch ? [branch, 'master', 'main'] : ['master', 'main'];
+		bases.forEach(function (bb) {
+			brs.forEach(function (bb2) {
+				const u = bb + bb2 + '/package.json';
+				if (urls.indexOf(u) === -1) urls.push(u);
+			});
+		});
+		let idx = 0;
+		const attempt = function () {
+			if (idx >= urls.length) {
+				self.logger.warn('[radio-for-me] проверка обновлений не удалась: GitHub недоступен или плагин не из git');
+				self.toast('info', tStr('Обновления проверить не удалось: GitHub недоступен или плагин установлен не из git'));
+				return;
+			}
+			const u = urls[idx];
+			idx++;
+			self.fetchText(u, function (err, txt) {
+				if (err) return attempt();
+				let pkg = null;
+				try { pkg = JSON.parse(txt); } catch (eP) {}
+				if (!pkg || !pkg.version) return attempt();
+				const gv = 'v' + String(pkg.version).replace(/^v/i, '');
+				const gd = pkg.releaseDate ? tStr(' от ') + String(pkg.releaseDate).split('-').reverse().join('.') : '';
+				const cmp = vcmp(gv, PLUGIN_VERSION);
+				if (cmp > 0) {
+					self.toast('info', tStr('На GitHub доступно обновление: ') + gv + gd + tStr('. Нажмите «Обновить» в секции «Обновления»'));
+				} else if (cmp === 0) {
+					self.toast('success', tStr('Обновлений нет: на GitHub та же версия ') + gv + gd);
+				} else {
+					self.toast('info', tStr('На GitHub ') + gv + gd + tStr(', а установлена ') + PLUGIN_VERSION + tStr(' — установленная новее, обновление не требуется'));
+				}
+				self.saveUpdInfo({ version: gv, date: pkg.releaseDate || '', ts: Date.now() });
+			});
+		};
+		attempt();
+	});
+};
+
+// Обновление: сверяем версию в репозитории, затем git fetch + checkout только
+// файлов кода. stations.json, stations-data.json, config.json, снимок списка
+// и images/ физически не участвуют — конфликтов с данными не бывает
+RadioForMe.prototype.updateNow = function () {
+	const self = this;
+	const cp = require('child_process');
+	const rawBase = 'https://raw.githubusercontent.com/RAV62/volumio-radio-for-me/';
+	const run = function (cmd, cb) {
+		try {
+			cp.exec(cmd, { cwd: __dirname, timeout: 60000 }, function (err, so, se) {
+				cb(err, String(so || ''), String(se || ''));
+			});
+		} catch (e) { cb(e, '', ''); }
+	};
+	self.updRemote(function (base, branch) {
+		const urls = [];
+		const bases = base ? [base, rawBase] : [rawBase];
+		const brs = branch ? [branch, 'master', 'main'] : ['master', 'main'];
+		bases.forEach(function (bb) {
+			brs.forEach(function (bb2) {
+				const u = bb + bb2 + '/package.json';
+				if (urls.indexOf(u) === -1) urls.push(u);
+			});
+		});
+		let idx = 0;
+		function finishUpd(errA) {
+			if (errA) {
+				self.toast('error', tStr('Обновление не удалось: файлы кода не заменились. Попробуйте обновить через SSH (см. README)'));
+				return;
+			}
+			let nv = '';
+			try { nv = 'v' + String(JSON.parse(fs.readFileSync(path.join(__dirname, 'package.json'), 'utf8')).version).replace(/^v/i, ''); } catch (e) {}
+			if (nv) self.toast('success', tStr('Обновлено до ') + nv + tStr('. Перезапустите Volumio в секции «Обслуживание»'));
+			else self.toast('success', tStr('Файлы кода обновлены. Перезапустите Volumio в секции «Обслуживание»'));
+			self.logger.info('[radio-for-me] обновление с GitHub применено: ' + nv);
+		}
+		const attempt = function () {
+			if (idx >= urls.length) {
+				self.toast('error', tStr('Обновление не удалось: GitHub недоступен. Попробуйте позже или обновите через SSH (см. README)'));
+				return;
+			}
+			const u = urls[idx];
+			idx++;
+			self.fetchText(u, function (err, txt) {
+				if (err) return attempt();
+				let pkg = null;
+				try { pkg = JSON.parse(txt); } catch (eP) {}
+				if (!pkg || !pkg.version) return attempt();
+				const gv = 'v' + String(pkg.version).replace(/^v/i, '');
+				const gd = pkg.releaseDate ? tStr(' от ') + String(pkg.releaseDate).split('-').reverse().join('.') : '';
+				if (vcmp(gv, PLUGIN_VERSION) <= 0) {
+					self.toast('info', tStr('На GitHub ') + gv + gd + tStr(', а установлена ') + PLUGIN_VERSION + tStr(' — обновление не требуется'));
+					return;
+				}
+				run('git fetch origin', function (errF) {
+					if (errF) {
+						self.toast('error', tStr('Обновление не удалось: GitHub недоступен. Попробуйте позже или обновите через SSH (см. README)'));
+						return;
+					}
+					const apply = function (br, cbA) {
+						run('git checkout origin/' + br + ' -- index.js lang-en.js package.json README.md .gitignore', function (errC) {
+							if (errC) {
+								run('git checkout origin/' + br + ' -- index.js lang-en.js package.json', function (errC2) {
+									cbA(errC2);
+								});
+								return;
+							}
+							cbA(null);
+						});
+					};
+					if (branch) return apply(branch, finishUpd);
+					run('git rev-parse --abbrev-ref origin/HEAD', function (errH, soH) {
+						const rb = String(soH || '').trim().replace(/^origin\//, '');
+						if (errH || !rb) {
+							self.toast('error', tStr('Обновление не удалось: не удалось определить ветку репозитория. Обновите через SSH (см. README)'));
+							return;
+						}
+						apply(rb, finishUpd);
+					});
+				});
+			});
+		};
+		attempt();
+	});
+};
+
+
 // Кэш uri станций: не читаем список на каждый pushState
 RadioForMe.prototype.stationUriSet = function (cb) {
 	const self = this;
@@ -1996,15 +2228,43 @@ RadioForMe.prototype.categoryOf = function (uri, data) {
 	return '';
 };
 
-// Одноразовый перенос станций из stations.json в нативное хранилище
+// v2.0.5: снимок нативного списка — копия файла «Мои веб-радио» в папке плагина;
+// пишется после каждого изменения списка, читается при самозасеве
+RadioForMe.prototype.saveNativeSnapshot = function () {
+	try {
+		if (!fs.existsSync(FAVOURITES_FILE)) return;
+		const raw = fs.readFileSync(FAVOURITES_FILE, 'utf8');
+		JSON.parse(raw); // пишем только валидный JSON
+		if (!raw.trim()) return;
+		fs.writeFileSync(SNAPSHOT_FILE, raw);
+	} catch (e) {
+		try { this.logger.error('[radio-for-me] saveNativeSnapshot: ' + e.message); } catch (e2) {}
+	}
+};
+
+// Одноразовый перенос станций в нативное хранилище: v2.0.5 — сначала снимок
+// из папки плагина (все станции разом), затем прежний посев из stations.json
 RadioForMe.prototype.migrateSeed = function () {
 	const self = this;
-	const data = this.loadData();
-	const seed = (data.stations || []).filter(function (s) { return s.name && s.uri; });
-	if (!seed.length) return libQ.resolve();
-
 	return this.getNativeStations().then(function (native) {
-		if (native.length) return libQ.resolve();
+		if (native.length) { self.saveNativeSnapshot(); return libQ.resolve(); }
+		// снимок нативного списка из папки плагина
+		try {
+			const raw = fs.readFileSync(SNAPSHOT_FILE, 'utf8');
+			const snap = JSON.parse(raw);
+			if (Array.isArray(snap) && snap.length) {
+				fs.mkdirSync(path.dirname(FAVOURITES_FILE), { recursive: true });
+				const tmp = FAVOURITES_FILE + '.tmp';
+				fs.writeFileSync(tmp, raw);
+				fs.renameSync(tmp, FAVOURITES_FILE);
+				self.logger.info('[radio-for-me] «Мои веб-радио» засеяны из снимка: ' + snap.length);
+				return libQ.resolve();
+			}
+		} catch (e) {}
+		// прежний путь: посев из библиотеки stations.json
+		const data = self.loadData();
+		const seed = (data.stations || []).filter(function (s) { return s.name && s.uri; });
+		if (!seed.length) return libQ.resolve();
 		let chain = libQ.resolve();
 		seed.forEach(function (s) {
 			chain = chain.then(function () {
@@ -2012,12 +2272,11 @@ RadioForMe.prototype.migrateSeed = function () {
 			});
 		});
 		self.logger.info('[radio-for-me] перенесено в «Мои веб-радио»: ' + seed.length);
-		return chain;
+		return chain.then(function () { self.saveNativeSnapshot(); });
 	}).fail(function () {
 		return libQ.resolve();
 	});
 };
-
 RadioForMe.prototype.listRoot = function () {
 	const self = this;
 	return this.getNativeStations().then(function (stations) {
@@ -2165,6 +2424,8 @@ const http = require('http');
 const https = require('https');
 const url = require('url');
 const FAVOURITES_FILE = '/data/favourites/my-web-radio';
+// v2.0.5: снимок нативного списка — копия в папке плагина (попадает в tar и ZIP)
+const SNAPSHOT_FILE = path.join(__dirname, 'native-my-web-radio.json');
 // Расширенные данные (логотипы, категории, резервные потоки, изолятор)
 // храним рядом с плагином: в нативный файл «МОИ РАДИО» пишем только базовые поля
 const DATA_FILE = path.join(__dirname, 'stations-data.json');
@@ -2562,6 +2823,7 @@ RadioForMe.prototype.savePlaylist = function (data) {
 				const tmp = FAVOURITES_FILE + '.tmp';
 				fs.writeFileSync(tmp, JSON.stringify(result, null, 2) + '\n');
 				fs.renameSync(tmp, FAVOURITES_FILE);
+				self.saveNativeSnapshot();
 
 				// v1.6: локальные логотипы из нашего M3U (rfm-logo) — в библиотеку
 				try {
@@ -2748,6 +3010,7 @@ RadioForMe.prototype.checkExisting = function () {
 				const tmp = FAVOURITES_FILE + '.tmp';
 				fs.writeFileSync(tmp, JSON.stringify(current, null, 2) + '\n');
 				fs.renameSync(tmp, FAVOURITES_FILE);
+				self.saveNativeSnapshot();
 
 				// Мёртвые — в категорию ИЗОЛЯТОР (запись остаётся в списке)
 				if (deadItems.length) quarantineMark(data, deadItems);
@@ -2867,6 +3130,7 @@ RadioForMe.prototype.removeDuplicates = function () {
 		const tmp = FAVOURITES_FILE + '.tmp';
 		fs.writeFileSync(tmp, JSON.stringify(out, null, 2) + '\n');
 		fs.renameSync(tmp, FAVOURITES_FILE);
+		self.saveNativeSnapshot();
 
 		if (removed) {
 			self.commandRouter.pushToastMessage('success', tStr('Удаление дубликатов'),
@@ -3433,6 +3697,7 @@ RadioForMe.prototype.doRestore = function (zipPath, pngNote) {
 				} catch (e2) {}
 				fs.writeFileSync(FAVOURITES_FILE + '.tmp', e.data);
 				fs.renameSync(FAVOURITES_FILE + '.tmp', FAVOURITES_FILE);
+				self.saveNativeSnapshot();
 				jsons++;
 				nativeRestored = true;
 			} else {
