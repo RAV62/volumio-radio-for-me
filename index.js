@@ -55,6 +55,8 @@
 // v2.0.6: секция «Обновления» — проверка версии и установка обновления с GitHub;
 // обновляются только файлы кода (index.js, lang-en.js, package.json, README.md,
 // .gitignore), данные плагина физически не участвуют в операции
+// v2.0.7: тост проверки обновлений показывает обе версии (локальную и GitHub);
+// перед обновлением файлы кода сохраняются в .bak-копии (откат — командой cp)
 
 'use strict';
 
@@ -70,7 +72,7 @@ const IMAGES_DIR = path.join(__dirname, 'images');
 const LOGO_EXTS = ['png', 'ico', 'svg', 'jpg', 'gif'];
 
 // v1.7.0: версия и дата релиза — показываются в секции «О плагине»
-const PLUGIN_VERSION = 'v2.0.6'; // v2.0.6: секция «Обновления» — проверка и установка обновления с GitHub
+const PLUGIN_VERSION = 'v2.0.7'; // v2.0.7: обе версии в тосте проверки; .bak-копии кода перед обновлением
 const PLUGIN_RELEASE_DATE = '2026-12-06';
 // ---------- i18n (v2.0): русский и английский ----------
 // Словарь — в lang-en.js; переводятся только точные совпадения строк,
@@ -881,7 +883,7 @@ RadioForMe.prototype.getUIConfig = function () {
 			element: 'section',
 			label: tStr('Обновления'),
 			icon: 'fa fa-refresh',
-			description: tStr('Обновление из GitHub заменяет только файлы кода: станции, категории, логотипы и настройки не затрагиваются. «Проверить обновления» сравнивает установленную версию с версией в репозитории и показывает дату релиза, «Обновить» — заменяет файлы кода и просит перезапустить Volumio в секции «Обслуживание».'),
+			description: tStr('Обновление из GitHub заменяет только файлы кода: станции, категории, логотипы и настройки не затрагиваются. «Проверить обновления» показывает обе версии — локальную и на GitHub с датой релиза, «Обновить» — сохраняет прежние файлы кода в .bak-копии и заменяет файлы кода; затем перезапустите Volumio в секции «Обслуживание».'),
 			content: [
 				{ id: 'upd_local_ver', type: 'text', element: 'text', label: tStr('Установлена'), description: PLUGIN_VERSION + tStr(' от ') + relDate },
 				{ id: 'upd_github_ver', type: 'text', element: 'text', label: tStr('На GitHub'), description: upNote },
@@ -1697,11 +1699,11 @@ RadioForMe.prototype.checkUpdates = function () {
 				const gd = pkg.releaseDate ? tStr(' от ') + String(pkg.releaseDate).split('-').reverse().join('.') : '';
 				const cmp = vcmp(gv, PLUGIN_VERSION);
 				if (cmp > 0) {
-					self.toast('info', tStr('На GitHub доступно обновление: ') + gv + gd + tStr('. Нажмите «Обновить» в секции «Обновления»'));
+					self.toast('info', tStr('Доступно обновление: локально ') + PLUGIN_VERSION + tStr(' — на GitHub ') + gv + gd + tStr('. Нажмите «Обновить» в секции «Обновления»'));
 				} else if (cmp === 0) {
-					self.toast('success', tStr('Обновлений нет: на GitHub та же версия ') + gv + gd);
+					self.toast('success', tStr('Обновлений нет: локально ') + PLUGIN_VERSION + tStr(' — на GitHub ') + gv + gd);
 				} else {
-					self.toast('info', tStr('На GitHub ') + gv + gd + tStr(', а установлена ') + PLUGIN_VERSION + tStr(' — установленная новее, обновление не требуется'));
+					self.toast('info', tStr('На GitHub ') + gv + gd + tStr(', а локально ') + PLUGIN_VERSION + tStr(' — установленная новее, обновление не требуется'));
 				}
 				self.saveUpdInfo({ version: gv, date: pkg.releaseDate || '', ts: Date.now() });
 			});
@@ -1742,8 +1744,8 @@ RadioForMe.prototype.updateNow = function () {
 			}
 			let nv = '';
 			try { nv = 'v' + String(JSON.parse(fs.readFileSync(path.join(__dirname, 'package.json'), 'utf8')).version).replace(/^v/i, ''); } catch (e) {}
-			if (nv) self.toast('success', tStr('Обновлено до ') + nv + tStr('. Перезапустите Volumio в секции «Обслуживание»'));
-			else self.toast('success', tStr('Файлы кода обновлены. Перезапустите Volumio в секции «Обслуживание»'));
+			if (nv) self.toast('success', tStr('Обновлено до ') + nv + tStr('. Перезапустите Volumio в секции «Обслуживание»') + tStr('. Прежние файлы кода сохранены в *.bak'));
+			else self.toast('success', tStr('Файлы кода обновлены. Перезапустите Volumio в секции «Обслуживание»') + tStr('. Прежние файлы кода сохранены в *.bak'));
 			self.logger.info('[radio-for-me] обновление с GitHub применено: ' + nv);
 		}
 		const attempt = function () {
@@ -1761,7 +1763,7 @@ RadioForMe.prototype.updateNow = function () {
 				const gv = 'v' + String(pkg.version).replace(/^v/i, '');
 				const gd = pkg.releaseDate ? tStr(' от ') + String(pkg.releaseDate).split('-').reverse().join('.') : '';
 				if (vcmp(gv, PLUGIN_VERSION) <= 0) {
-					self.toast('info', tStr('На GitHub ') + gv + gd + tStr(', а установлена ') + PLUGIN_VERSION + tStr(' — обновление не требуется'));
+					self.toast('info', tStr('На GitHub ') + gv + gd + tStr(', а локально ') + PLUGIN_VERSION + tStr(' — обновление не требуется'));
 					return;
 				}
 				run('git fetch origin', function (errF) {
@@ -1769,6 +1771,10 @@ RadioForMe.prototype.updateNow = function () {
 						self.toast('error', tStr('Обновление не удалось: GitHub недоступен. Попробуйте позже или обновите через SSH (см. README)'));
 						return;
 					}
+					// v2.0.7: .bak-копии файлов кода перед заменой (откат — командой cp)
+					['index.js', 'lang-en.js', 'package.json', 'README.md', '.gitignore'].forEach(function (f) {
+						try { fs.copyFileSync(path.join(__dirname, f), path.join(__dirname, f + '.bak')); } catch (e) {}
+					});
 					const apply = function (br, cbA) {
 						run('git checkout origin/' + br + ' -- index.js lang-en.js package.json README.md .gitignore', function (errC) {
 							if (errC) {

@@ -3,7 +3,7 @@
 Плагин для Volumio 3: категории и логотипы поверх нативных «Мои веб-радио» /
 My Web Radio, импорт станций, автопроверка живости, экспорт и восстановление.
 
-Версия: v2.0.6 (2026-12-06). Язык интерфейса: русский / English.
+Версия: v2.0.7 (2026-12-06). Язык интерфейса: русский / English.
 
 ---
 
@@ -66,8 +66,9 @@ My Web Radio, импорт станций, автопроверка живост
 основной путь — в интерфейсе: Настройки плагина → секция «Обновления» →
 «Проверить обновления» (покажет версию и дату релиза на GitHub) → «Обновить»
 → перезапуск Volumio в секции «Обслуживание». Заменяются только файлы кода
-(`index.js`, `lang-en.js`, `package.json`, `README.md`, `.gitignore`);
-станции, категории, логотипы и настройки остаются на месте.
+(`index.js`, `lang-en.js`, `package.json`, `README.md`, `.gitignore`),
+перед заменой прежние сохраняются в .bak-копии; станции, категории,
+логотипы и настройки остаются на месте.
 
 Запасной путь — через SSH (если GitHub недоступен из плагина):
 
@@ -197,7 +198,8 @@ the primary way is in the UI: plugin settings → the "Updates" section →
 "Check for updates" (shows the version and release date on GitHub) →
 "Update" → restart Volumio in the Maintenance section. Only code files are
 replaced (`index.js`, `lang-en.js`, `package.json`, `README.md`, `.gitignore`);
-stations, categories, logos and settings stay in place.
+the previous files are saved as .bak copies first; stations, categories,
+logos and settings stay in place.
 
 The fallback way is via SSH (if GitHub is unreachable from the plugin):
 
@@ -270,6 +272,9 @@ in two places.
 
 ## Version history (кратко)
 
+- **v2.0.7** — тост проверки обновлений показывает обе версии (локальную и
+  на GitHub); перед обновлением файлы кода сохраняются в .bak-копии
+  (откат — командой cp из *.bak).
 - **v2.0.6** — секция «Обновления» в настройках: проверка версии и даты
   релиза на GitHub, обновление в один клик (заменяются только файлы кода,
   данные плагина не участвуют); словарь дополнен переводами секции.
