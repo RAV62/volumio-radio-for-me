@@ -58,6 +58,9 @@
 // v2.0.7: тост проверки обновлений показывает обе версии (локальную и GitHub);
 // перед обновлением файлы кода сохраняются в .bak-копии (откат — командой cp)
 // v2.0.8: починена сломанная запись словаря — описание секции «Обновления»
+// v2.0.9: экспорт JSON и M3U берёт категорию станции той же цепочкой, что и
+// интерфейс: categoryOf (ИЗОЛЯТОР, ручные назначения config.json, карта и записи
+// библиотеки stations.json), запасной источник — stations-data.json
 
 'use strict';
 
@@ -73,7 +76,7 @@ const IMAGES_DIR = path.join(__dirname, 'images');
 const LOGO_EXTS = ['png', 'ico', 'svg', 'jpg', 'gif'];
 
 // v1.7.0: версия и дата релиза — показываются в секции «О плагине»
-const PLUGIN_VERSION = 'v2.0.8'; // v2.0.8: починена сломанная запись словаря (описание секции Обновления)
+const PLUGIN_VERSION = 'v2.0.9'; // v2.0.9: экспорт учитывает ручные назначения категорий (config.json и библиотека)
 const PLUGIN_RELEASE_DATE = '2026-12-06';
 // ---------- i18n (v2.0): русский и английский ----------
 // Словарь — в lang-en.js; переводятся только точные совпадения строк,
@@ -3275,6 +3278,8 @@ RadioForMe.prototype.exportList = function () {
 
 		// Расширенные данные: категории, логотипы и резервы по любому uri группы
 		const extended = readDataFile();
+		// v2.0.9: библиотека — для categoryOf и картинок категорий
+		const lib = self.loadData();
 
 		const byUri = {};
 		for (const s of extended.stations) {
@@ -3284,10 +3289,32 @@ RadioForMe.prototype.exportList = function () {
 				for (const a of s.alternates) byUri[String(a).trim()] = s;
 			}
 		}
-		const catByLabel = {};
+		// v2.0.9: категория экспорта — та же цепочка, что и в интерфейсе:
+		// categoryOf(uri, lib): ИЗОЛЯТОР из библиотеки, затем ручные назначения
+		// (config.json, ключи cat_<hash>), затем карта и записи библиотеки;
+		// запасной источник — stations-data.json (категория из импорта)
+		const idToLabel = {};
+		(lib.categories || []).forEach(function (c) { if (c && c.id) idToLabel[String(c.id)] = String(c.label || c.id); });
+		const imgByLabel = {};
 		for (const c of extended.categories) {
-			if (c && c.label) catByLabel[c.label] = c;
+			if (c && c.label && (c.image || c.catlogo)) imgByLabel[String(c.label)] = c.image || c.catlogo;
 		}
+		(lib.categories || []).forEach(function (c) {
+			if (!c || !c.id || imgByLabel[String(c.label || c.id)]) return;
+			const imgs = (lib.catImages && typeof lib.catImages === 'object') ? lib.catImages : {};
+			const f = imgs[String(c.id)];
+			if (f) {
+				const clean = String(f).trim().replace(/[^a-zA-Z0-9._-]/g, '');
+				if (clean && clean.indexOf('.') !== -1) imgByLabel[String(c.label || c.id)] = '/albumart?sourceicon=music_service/radio-for-me/images/' + clean;
+			}
+		});
+		const catOfStation = function (uri, ext) {
+			const cid = self.categoryOf(uri, lib) || '';
+			let label = '';
+			if (cid === QUARANTINE_CAT_ID) label = QUARANTINE_CAT;
+			else if (cid) label = idToLabel[cid] || cid;
+			return label || (ext.category || '');
+		};
 
 		const usedCats = [];
 		const usedCatsSet = {};
@@ -3298,7 +3325,7 @@ RadioForMe.prototype.exportList = function () {
 			const rec = {
 				name: s.name || s.title || primary,
 				uri: primary,
-				category: ext.category || ''
+				category: catOfStation(uri, ext) // v2.0.9: полная цепочка categoryOf
 			};
 			if (Array.isArray(ext.alternates) && ext.alternates.length) rec.alternates = ext.alternates;
 			if (ext.logo) rec.logo = ext.logo;
@@ -3309,7 +3336,7 @@ RadioForMe.prototype.exportList = function () {
 			if (rec.category && !usedCatsSet[rec.category]) {
 				usedCatsSet[rec.category] = true;
 				const c = { id: rec.category, label: rec.category };
-				if (catByLabel[rec.category] && catByLabel[rec.category].image) c.image = catByLabel[rec.category].image;
+				if (imgByLabel[rec.category]) c.image = imgByLabel[rec.category]; // v2.0.9: картинки из библиотеки и stations-data
 				usedCats.push(c);
 			}
 			return rec;
@@ -4210,13 +4237,20 @@ function buildM3uExport(self, current, extended, lib) {
 			for (const a of s.alternates) byUri[String(a).trim()] = s;
 		}
 	}
+	// v2.0.9: категория — той же цепочкой, что и в JSON-экспорте (categoryOf)
+	const idToLabel = {};
+	(lib.categories || []).forEach(function (c) { if (c && c.id) idToLabel[String(c.id)] = String(c.label || c.id); });
 	const usedCats = [];
 	const usedSet = {};
 	const lines = ['#EXTM3U'];
 	for (const s of current) {
 		const uri = String(s.uri).trim();
 		const ext = byUri[uri] || {};
-		const catLabel = ext.category || '';
+		const cid = self.categoryOf(uri, lib) || '';
+		let catLabel = '';
+		if (cid === QUARANTINE_CAT_ID) catLabel = QUARANTINE_CAT;
+		else if (cid) catLabel = idToLabel[cid] || cid;
+		if (!catLabel) catLabel = ext.category || '';
 		if (catLabel && !usedSet[catLabel]) { usedSet[catLabel] = true; usedCats.push(catLabel); }
 		const attrs = [];
 		if (catLabel) attrs.push('group-title="' + String(catLabel).replace(/"/g, '') + '"');
