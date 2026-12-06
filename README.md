@@ -3,7 +3,7 @@
 Плагин для Volumio 3: категории и логотипы поверх нативных «Мои веб-радио» /
 My Web Radio, импорт станций, автопроверка живости, экспорт и восстановление.
 
-Версия: v2.0.7 (2026-12-06). Язык интерфейса: русский / English.
+Версия: v2.0.8 (2026-12-06). Язык интерфейса: русский / English.
 
 ---
 
@@ -79,6 +79,8 @@ My Web Radio, импорт станций, автопроверка живост
     sudo git pull
     sudo git checkout stash@{0} -- stations.json stations-data.json config.json images 2>/dev/null || true
     sudo git stash drop 2>/dev/null || true
+    sudo chown -R volumio:volumio .   # вернуть папку пользователю volumio: sudo git делает её root'овской,
+                                      # и без этого кнопка «Обновить» упадёт с «GitHub недоступен»
     sudo systemctl restart volumio
 
 После пуша новой версии в репозиторий убедитесь, что в `package.json`
@@ -210,6 +212,8 @@ The fallback way is via SSH (if GitHub is unreachable from the plugin):
     sudo git pull
     sudo git checkout stash@{0} -- stations.json stations-data.json config.json images 2>/dev/null || true
     sudo git stash drop 2>/dev/null || true
+    sudo chown -R volumio:volumio .   # give the folder back to the volumio user: sudo git makes it root-owned,
+                                      # without this the "Update" button fails with "GitHub unreachable"
     sudo systemctl restart volumio
 
 After pushing a new version to the repository, make sure `package.json`
@@ -272,6 +276,8 @@ in two places.
 
 ## Version history (кратко)
 
+- **v2.0.8** — починена сломанная запись словаря lang-en.js (описание секции
+  «Обновления» не читалось: синтаксическая ошибка); содержание v2.0.7 без изменений.
 - **v2.0.7** — тост проверки обновлений показывает обе версии (локальную и
   на GitHub); перед обновлением файлы кода сохраняются в .bak-копии
   (откат — командой cp из *.bak).
