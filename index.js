@@ -151,7 +151,14 @@
 // попыток. Вердикт «вся цепочка не отвечает» принимается только по свежему
 // состоянию (freshPlaying) с перепроверкой через 1,2 секунды; если станция
 // звучит — окна и метки сняты, штрафа и ухода нет
-
+// v2.0.27: уход на другую станцию убран — выбор станции за пользователем.
+// Мёртвая цепочка даёт тост «Нет рабочих потоков» и штатный учёт (штраф,
+// при повторах — ИЗОЛЯТОР; из него станцию выведет автопроверка)
+// v2.0.28: семь тостов уходили в интерфейс мимо словаря: два тап-тоста
+// («Возврат на основной поток» / «Переключено на резерв» — условие с
+// литералами не оборачивалось в tStr, хотя записи в R_EN_PREFIX есть) и пять
+// одиночных (метки не найдены, возврат из ИЗОЛЯТОРА, три тоста настроек
+// автопроверки). Все обёрнуты в tStr, словарь пополнен пятью записями
 'use strict';
 
 const fs = require('fs');
@@ -166,7 +173,7 @@ const IMAGES_DIR = path.join(__dirname, 'images');
 const LOGO_EXTS = ['png', 'ico', 'svg', 'jpg', 'gif'];
 
 // v1.7.0: версия и дата релиза — показываются в секции «О плагине»
-const PLUGIN_VERSION = 'v2.0.27'; // v2.0.27: мёртвая цепочка — тост «Нет рабочих потоков», выбор станции за пользователем
+const PLUGIN_VERSION = 'v2.0.28'; // v2.0.28: перевод тостов, ускользавших от словаря (7 мест)
 const PLUGIN_RELEASE_DATE = '2026-12-07';
 // ---------- i18n (v2.0): русский и английский ----------
 // Словарь — в lang-en.js; переводятся только точные совпадения строк,
@@ -183,7 +190,13 @@ const R_EN_PREFIX = [['Ошибка: ', 'Error: '], ['Файл не читает
 	// v2.0.23: тост «резервов нет»; v2.0.27: «нет рабочих потоков»
 	['Резервов нет: ', 'No backups: '],
 	['Резервов нет — остаюсь на текущем потоке', 'No backups — staying on the current stream'],
-	['Нет рабочих потоков: ', 'No working streams: ']];
+	['Нет рабочих потоков: ', 'No working streams: '],
+	// v2.0.28: тосты, раньше уходившие в интерфейс по-русски (7 мест)
+	['Помеченные станции не найдены — метки сняты', 'No marked stations found — labels removed'],
+	['Станция заиграла — выведена из ИЗОЛЯТОРА в прежнюю категорию', 'The station is playing again — moved from QUARANTINE to its previous category'],
+	['Пробный адрес должен начинаться с http:// или https:// — оставлен прежний', 'The test URL must start with http:// or https:// — kept the previous one'],
+	['Настройки автопроверки сохранены. Откройте настройки заново (F5)', 'Auto-check settings saved. Reopen the settings (F5)'],
+	['Ошибка сохранения настроек автопроверки', 'Error saving auto-check settings']];
 const SUM_RULES = [
 	['Проверка прервана — играет музыка (обработано ', 'Check aborted — music is playing (processed '],
 	['Автопроверка (', 'Auto check ('],
@@ -1438,7 +1451,7 @@ RadioForMe.prototype.deleteMarkedSave = function (payload) {
 							if (pruned) fs.writeFileSync(STATIONS_FILE, JSON.stringify(sd2, null, 2) + '\n');
 						}
 					} catch (e) {}
-					self.toast('info', 'Помеченные станции не найдены — метки сняты');
+					self.toast('info', tStr('Помеченные станции не найдены — метки сняты'));
 					defer.resolve({});
 					return;
 				}
@@ -2034,7 +2047,7 @@ RadioForMe.prototype.onPlaySuccess = function (uri) {
 			if (changed) {
 				writeDataFile(data);
 				syncLabor(data);
-				if (revived) self.toast('success', 'Станция заиграла — выведена из ИЗОЛЯТОРА в прежнюю категорию');
+				if (revived) self.toast('success', tStr('Станция заиграла — выведена из ИЗОЛЯТОРА в прежнюю категорию'));
 			}
 		} catch (e) {}
 	});
@@ -2538,7 +2551,7 @@ RadioForMe.prototype.tapFilterPlay = function (data) {
 		self.playUriWithRetry(target, label, function (ok) {
 			if (ok) {
 				self.logger.info('[radio-for-me] тап-переключение: ' + label + ' → ' + target);
-				self.toast('success', (isBack ? 'Возврат на основной поток: ' : 'Переключено на резерв: ') + target);
+				self.toast('success', tStr(isBack ? 'Возврат на основной поток: ' : 'Переключено на резерв: ') + target);
 			} else {
 				self.logger.warn('[radio-for-me] тап-переключение не подтвердилось: ' + target);
 			}
@@ -2665,7 +2678,7 @@ RadioForMe.prototype.tapFilterReplaceItems = function (data, name) {
 			const label = rec.name || uri;
 			const isBack = next === 0;
 			self.logger.info('[radio-for-me] тап-переключение: ' + label + ' → ' + target);
-			self.toast('success', (isBack ? 'Возврат на основной поток: ' : 'Переключено на резерв: ') + target);
+			self.toast('success', tStr(isBack ? 'Возврат на основной поток: ' : 'Переключено на резерв: ') + target);
 		} else {
 			// Неиграющая станция: играет последний выбранный поток (сессия)
 			// v2.0.19: диагностика — почему ветка сработала (статус/uri играющего)
@@ -2977,16 +2990,16 @@ RadioForMe.prototype.autoCheckSave = function (payload) {
 		if (payload.chk_probe_url !== undefined) {
 			const u = String(self.plainValue(payload.chk_probe_url) || '').trim();
 			if (/^https?:\/\//i.test(u)) cfg.chk_probe_url = u;
-			else self.toast('error', 'Пробный адрес должен начинаться с http:// или https:// — оставлен прежний');
+			else self.toast('error', tStr('Пробный адрес должен начинаться с http:// или https:// — оставлен прежний'));
 		}
 		fs.writeFileSync(f, JSON.stringify(cfg, null, 2));
 		self._chkCacheTs = 0;
-		self.toast('success', 'Настройки автопроверки сохранены. Откройте настройки заново (F5)');
+		self.toast('success', tStr('Настройки автопроверки сохранены. Откройте настройки заново (F5)'));
 		self.scheduleIdleCheck();
 		defer.resolve({});
 	} catch (e) {
 		self.logger.error('[radio-for-me] autoCheckSave: ' + e.stack);
-		self.toast('error', 'Ошибка сохранения настроек автопроверки');
+		self.toast('error', tStr('Ошибка сохранения настроек автопроверки'));
 		defer.reject(e);
 	}
 	return defer.promise;
