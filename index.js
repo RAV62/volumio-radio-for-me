@@ -70,6 +70,10 @@
 // вызовов). Перехват установлен на оба метода; фильтр по service снят (тап
 // приходит со service mywebradio); вход перехвата и тихие ветки логируются
 // (play-вход / tap-пропуск); первая подача при переключении — тоже playerPlay
+// v2.0.13: путь тапа найден по журналам Volumio: воспроизведение из решётки
+// идёт через volumioReplaceandPlayItems (play/playerPlay тапом не вызываются).
+// Логика тапа добавлена в обёртку volumioReplaceandPlayItems: адрес подменяется
+// мутированием запроса — переключение делает само ядро (ClearQueue → play)
 
 'use strict';
 
@@ -85,7 +89,7 @@ const IMAGES_DIR = path.join(__dirname, 'images');
 const LOGO_EXTS = ['png', 'ico', 'svg', 'jpg', 'gif'];
 
 // v1.7.0: версия и дата релиза — показываются в секции «О плагине»
-const PLUGIN_VERSION = 'v2.0.12'; // v2.0.12: перехват перенесён на реальный путь воспроизведения (playerPlay)
+const PLUGIN_VERSION = 'v2.0.13'; // v2.0.13: перехват на volumioReplaceandPlayItems — реальный путь тапа из решётки
 const PLUGIN_RELEASE_DATE = '2026-12-07';
 // ---------- i18n (v2.0): русский и английский ----------
 // Словарь — в lang-en.js; переводятся только точные совпадения строк,
@@ -1978,6 +1982,23 @@ RadioForMe.prototype.installPlayInterceptor = function () {
 		};
 		wrapOne('playerPlay');
 		wrapOne('play');
+		// v2.0.13: путь тапа из решётки — volumioReplaceandPlayItems
+		// (журналы Volumio: клик по станции в браузинге даёт
+		// CoreCommandRouter::volumioReplaceandPlayItems; play/playerPlay
+		// при этом не вызываются — потому оба перехвата молчали)
+		if (typeof cr.volumioReplaceandPlayItems === 'function' && !cr.volumioReplaceandPlayItems.__rfmTap) {
+			const origR = cr.volumioReplaceandPlayItems;
+			cr.volumioReplaceandPlayItems = function () {
+				try { self.tapFilterReplaceItems(arguments[0]); } catch (e) {
+					self.logger.error('[radio-for-me] tap(replace): ошибка: ' + (e && e.message ? e.message : e));
+				}
+				return origR.apply(cr, arguments);
+			};
+			cr.volumioReplaceandPlayItems.__rfmTap = true;
+			self.logger.info('[radio-for-me] play-перехват установлен (volumioReplaceandPlayItems): тап-переключение активно');
+		} else {
+			self.logger.warn('[radio-for-me] volumioReplaceandPlayItems недоступен — тап из решётки не перехвачен');
+		}
 		self.logger.info('[radio-for-me] play-перехват установлен (playerPlay + play): тап-переключение активно');
 	} catch (e) {
 		self.logger.error('[radio-for-me] installPlayInterceptor: ' + e.message);
@@ -2064,6 +2085,63 @@ RadioForMe.prototype.tapFilterPlay = function (data) {
 	}
 	self._tapPointers[primary] = cur;
 	return data;
+};
+
+// v2.0.13: тап из решётки проходит через volumioReplaceandPlayItems.
+// Данные могут прийти как объект-элемент, массив элементов или {list: [...]}.
+// Для каждой станции из нашего хранилища подменяем адрес той же логикой,
+// что и в tapFilterPlay, и делаем это мутированием — ядро само очистит
+// очередь и сыграет нужный поток (никакой второй подачи)
+RadioForMe.prototype.tapFilterReplaceItems = function (data) {
+	const self = this;
+	if (!data) return;
+	if (self._switchBusy) return; // автопроверка переключает сама — не мешаем
+	const items = [];
+	if (Array.isArray(data)) { for (const it of data) if (it && typeof it === 'object') items.push(it); }
+	else if (Array.isArray(data.list)) { for (const it of data.list) if (it && typeof it === 'object') items.push(it); }
+	else if (typeof data === 'object') items.push(data);
+	if (!items.length) return;
+	for (const it of items) {
+		const uri = String(it.uri || '').trim();
+		if (!uri || uri.indexOf('http') !== 0) continue;
+		self.logger.info('[radio-for-me] play-вход(replaceAndPlay): uri=' + uri.slice(0, 120));
+		const rec = findRecordByUri(uri);
+		if (!rec) continue;
+		const chain = self.tapChain(rec);
+		const primary = String(rec.uri).trim();
+		const playingUri = String(self._lastStateUri || '').trim();
+		const playing = (self._lastStatus === 'play' && playingUri);
+		const recOfPlaying = playing ? (findRecordByUri(playingUri) || null) : null;
+		const sameStation = playing && (playingUri === uri || (recOfPlaying && recOfPlaying === rec));
+		const cur = self.tapPointer(primary) || primary;
+		self._tapPointers = self._tapPointers || {};
+		if (sameStation) {
+			if (chain.length < 2) {
+				self.logger.info('[radio-for-me] тап: резервов нет — ' + (rec.name || uri));
+				continue;
+			}
+			if (self._tapBusy) continue;
+			self._tapBusy = true;
+			setTimeout(function () { self._tapBusy = false; }, 5000);
+			let idx = chain.indexOf(cur);
+			if (idx === -1) idx = 0;
+			const next = (idx + 1) % chain.length;
+			const target = chain[next];
+			self._tapPointers[primary] = target;
+			it.uri = target;
+			const label = rec.name || uri;
+			const isBack = next === 0;
+			self.logger.info('[radio-for-me] тап-переключение: ' + label + ' → ' + target);
+			self.toast('success', (isBack ? 'Возврат на основной поток: ' : 'Переключено на резерв: ') + target);
+		} else {
+			// Неиграющая станция: играет последний выбранный поток (сессия)
+			if (cur !== uri) {
+				it.uri = cur;
+				self.logger.info('[radio-for-me] тап: играем последний выбор — ' + (rec.name || uri) + ' → ' + cur);
+			}
+			self._tapPointers[primary] = cur;
+		}
+	}
 };
 
 // v2.0.10: подача воспроизведения на заданный адрес с контролем по pushState:
