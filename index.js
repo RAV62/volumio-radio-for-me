@@ -166,6 +166,14 @@
 // был ручной тап). Подтверждение — устойчивый звук: uri совпал И статус
 // play, перепроверка через 2,5 секунды; не подтвердилось — повторная
 // подача тем же путём (эквивалент тапа), затем похороны continueAfterBurial
+// v2.0.30: каскад похорон живых потоков: дубль синхронного хвоста в
+// playUriWithRetry (наследие v2.0.29) перезапускал подачу мгновенно и
+// завершал подтверждение «не подтвердился» раньше асинхронной перепроверки
+// — ни один переход не подтверждался, живые потоки хоронились каскадом.
+// Хвост удалён; похороны — только по факту сети: врата gateBurial (проба
+// интернета, проба адреса мимо MPD); живой по пробе поток не хоронится —
+// повторная подача до двух раз, не стартовал — тост-подсказка без похорон
+// и штрафа
 'use strict';
 
 const fs = require('fs');
@@ -180,7 +188,7 @@ const IMAGES_DIR = path.join(__dirname, 'images');
 const LOGO_EXTS = ['png', 'ico', 'svg', 'jpg', 'gif'];
 
 // v1.7.0: версия и дата релиза — показываются в секции «О плагине»
-const PLUGIN_VERSION = 'v2.0.29'; // v2.0.29: подтверждение перехода — устойчивый звук (uri + play с перепроверкой)
+const PLUGIN_VERSION = 'v2.0.30'; // v2.0.30: похороны — только по пробам сети, живой поток не хоронится
 const PLUGIN_RELEASE_DATE = '2026-12-07';
 // ---------- i18n (v2.0): русский и английский ----------
 // Словарь — в lang-en.js; переводятся только точные совпадения строк,
@@ -203,7 +211,9 @@ const R_EN_PREFIX = [['Ошибка: ', 'Error: '], ['Файл не читает
 	['Станция заиграла — выведена из ИЗОЛЯТОРА в прежнюю категорию', 'The station is playing again — moved from QUARANTINE to its previous category'],
 	['Пробный адрес должен начинаться с http:// или https:// — оставлен прежний', 'The test URL must start with http:// or https:// — kept the previous one'],
 	['Настройки автопроверки сохранены. Откройте настройки заново (F5)', 'Auto-check settings saved. Reopen the settings (F5)'],
-	['Ошибка сохранения настроек автопроверки', 'Error saving auto-check settings']];
+	['Ошибка сохранения настроек автопроверки', 'Error saving auto-check settings'],
+	// v2.0.30: каскад остановлен честно — живой по пробе поток не стартовал
+	['Поток не стартовал — тапните по станции ещё раз', 'The stream did not start — tap the station once more']];
 const SUM_RULES = [
 	['Проверка прервана — играет музыка (обработано ', 'Check aborted — music is playing (processed '],
 	['Автопроверка (', 'Auto check ('],
@@ -1729,6 +1739,96 @@ RadioForMe.prototype.probeStream = function (uri, timeoutMs, cb, depth) {
 	}
 };
 
+// v2.0.30: проба адреса мимо MPD — живость решает сеть, а не мигания плеера
+RadioForMe.prototype.probeUriAlive = function (uri, cb) {
+	this.probeStream(String(uri).trim(), this.readCheckCfg().chk_timeout * 1000, cb);
+};
+
+// v2.0.30: живой по пробе поток не хоронится — пауза 2,5 секунды (плеер
+// успокаивается, как перед тапом) и повторная подача того же потока —
+// эквивалент тапа. До двух раз; не стартовал — честная остановка каскада:
+// без похорон, без вердикта, без штрафа, указатель остаётся на потоке
+RadioForMe.prototype.replayAliveStream = function (primary, rec, chain, attemptUri) {
+	const self = this;
+	const key = String(attemptUri).trim();
+	self._replayCount = self._replayCount || {};
+	const n = self._replayCount[key] || 0;
+	if (n >= 2) {
+		delete self._replayCount[key];
+		self._deadBusy = false;
+		self.logger.warn('[radio-for-me] сторож потока: ' + key.slice(0, 90) + ' жив по пробе, но не стартует — каскад остановлен без похорон и штрафа');
+		self.toast('error', tStr('Поток не стартовал — тапните по станции ещё раз'));
+		return;
+	}
+	self._replayCount[key] = n + 1;
+	self._tapPointers = self._tapPointers || {};
+	self._tapPointers[primary] = key;
+	self.logger.warn('[radio-for-me] сторож потока: ' + key.slice(0, 90) + ' жив по пробе — пауза и повторная подача (' + (n + 1) + '-я)');
+	setTimeout(function () {
+		self.markPlayAttempt(key);
+		self.playUriWithRetry(key, rec.name || key, function (ok) {
+			self._deadBusy = false;
+			if (ok) self.logger.info('[radio-for-me] сторож потока: повторная подача подтверждена → ' + key);
+			else self.replayAliveStream(primary, rec, chain, key);
+		});
+	}, 2500);
+};
+
+// v2.0.30: врата похорон — похороны только по факту сети. Сначала проба
+// интернета (сети нет — каскад остановлен, ничего не хоронится и не
+// штрафуется), затем проба адреса мимо MPD: мёртв — похороны и следующий
+// живой; жив — повторная подача. Вердикт «вся цепочка не отвечает»
+// поднимается только когда все пробы согласились
+RadioForMe.prototype.gateBurial = function (primary, rec, chain, attemptUri) {
+	const self = this;
+	if (self._checkRunning || self._deadBusy) return;
+	self._deadBusy = true;
+	self.probeInternet(function (net) {
+		if (!net) {
+			self._networkMode = true;
+			self._networkModeTs = Date.now();
+			self._deadBusy = false;
+			self.logger.warn('[radio-for-me] сторож потока: сети нет — похороны отменены, каскад остановлен');
+			return;
+		}
+		self.probeUriAlive(attemptUri, function (alive) {
+			if (alive) self.replayAliveStream(primary, rec, chain, attemptUri);
+			else self.buryAndContinue(primary, rec, chain, attemptUri);
+		});
+	});
+};
+
+// v2.0.30: похороны подтверждены пробой — адрес в сессионный набор, следующий
+// живой поток; живых нет — вердикт «вся цепочка» (со свежей перепроверкой)
+RadioForMe.prototype.buryAndContinue = function (primary, rec, chain, attemptUri) {
+	const self = this;
+	self._deadStreams = self._deadStreams || {};
+	const deadSet = self._deadStreams[primary] = self._deadStreams[primary] || {};
+	deadSet[String(attemptUri).trim()] = true;
+	const startIdx = Math.max(0, chain.indexOf(String(attemptUri).trim()));
+	let target = null;
+	for (let k = 1; k <= chain.length; k++) {
+		const cand = chain[(startIdx + k) % chain.length];
+		if (!deadSet[String(cand).trim()]) { target = cand; break; }
+	}
+	if (!target) {
+		// v2.0.25: вердикт только по свежему состоянию с перепроверкой
+		self._deadBusy = false;
+		self.confirmChainDead(primary, rec, chain);
+		return;
+	}
+	self._tapPointers = self._tapPointers || {};
+	self._tapPointers[primary] = target;
+	self.logger.warn('[radio-for-me] сторож потока: ' + String(attemptUri).slice(0, 90) + ' похоронен → перехожу на ' + target);
+	self.toast('error', tStr('Поток не отвечает — перехожу на резерв: ') + (rec.name || target));
+	self.markPlayAttempt(target);
+	self.playUriWithRetry(target, rec.name || target, function (ok) {
+		self._deadBusy = false;
+		if (ok) self.logger.info('[radio-for-me] сторож потока: переход подтверждён → ' + target);
+		else self.gateBurial(primary, rec, chain, target);
+	});
+};
+
 // v2.0.6: секция «Обновления» — проверка и установка обновления с GitHub
 // Скачиваем package.json репозитория (raw) и сравниваем версии; обновление —
 // git checkout только файлов кода, данные плагина не затрагиваются
@@ -2396,35 +2496,10 @@ RadioForMe.prototype.checkDeadStream = function (attemptUri) {
 	clearWin();
 	const chain = self.tapChain(rec);
 	const primary = String(rec.uri).trim();
-	self._deadStreams = self._deadStreams || {};
-	const deadSet = self._deadStreams[primary] = self._deadStreams[primary] || {};
-	deadSet[String(attemptUri).trim()] = true;
-	const startIdx = Math.max(0, chain.indexOf(String(attemptUri).trim()));
-	let target = null;
-	for (let k = 1; k <= chain.length; k++) {
-		const cand = chain[(startIdx + k) % chain.length];
-		if (!deadSet[String(cand).trim()]) { target = cand; break; }
-	}
-	if (!target) {
-		// v2.0.25: вердикт только по свежему состоянию с перепроверкой
-		self.confirmChainDead(primary, rec, chain);
-		return;
-	}
 	self._tapPointers = self._tapPointers || {};
-	self._tapPointers[primary] = target;
-	self._deadBusy = true;
-	self.logger.warn('[radio-for-me] сторож потока: ' + String(attemptUri).slice(0, 90) + ' не отвечает → перехожу на ' + target);
-	self.toast('error', tStr('Поток не отвечает — перехожу на резерв: ') + (rec.name || target));
-	self.markPlayAttempt(target);
-	self.playUriWithRetry(target, rec.name || target, function (ok) {
-		self._deadBusy = false;
-		if (ok) self.logger.info('[radio-for-me] сторож потока: переход подтверждён → ' + target);
-		else {
-			self.logger.warn('[radio-for-me] сторож потока: переход не подтвердился — ' + target);
-			// v2.0.26: провал подтверждения = погибший поток — общий путь
-			self.continueAfterBurial(primary, rec, chain, target);
-		}
-	});
+	self._tapPointers[primary] = String(attemptUri).trim();
+	// v2.0.30: похороны только по факту сети — через врата gateBurial
+	self.gateBurial(primary, rec, chain, attemptUri);
 };
 
 // v2.0.23: уход на другую станцию, когда вся цепочка мертва. Цель — живая
@@ -2436,37 +2511,10 @@ RadioForMe.prototype.checkDeadStream = function (attemptUri) {
 // «вся цепочка» (со свежей перепроверкой v2.0.25). Зовётся и из ветки
 // «не отвечает», и из провала подтверждения перехода; рекурсия сходится:
 // каждый провал хоронит свой адрес, живых нет — confirmChainDead
+// v2.0.30: прежний общий путь после похорон теперь стоит за вратами —
+// пробы решают, похороны это или повторная подача живого потока
 RadioForMe.prototype.continueAfterBurial = function (primary, rec, chain, attemptUri) {
-	const self = this;
-	if (self._checkRunning || self._deadBusy) return;
-	self._deadStreams = self._deadStreams || {};
-	const deadSet = self._deadStreams[primary] = self._deadStreams[primary] || {};
-	deadSet[String(attemptUri).trim()] = true;
-	const startIdx = Math.max(0, chain.indexOf(String(attemptUri).trim()));
-	let target = null;
-	for (let k = 1; k <= chain.length; k++) {
-		const cand = chain[(startIdx + k) % chain.length];
-		if (!deadSet[String(cand).trim()]) { target = cand; break; }
-	}
-	if (!target) {
-		// v2.0.25: вердикт только по свежему состоянию с перепроверкой
-		self.confirmChainDead(primary, rec, chain);
-		return;
-	}
-	self._tapPointers = self._tapPointers || {};
-	self._tapPointers[primary] = target;
-	self._deadBusy = true;
-	self.logger.warn('[radio-for-me] сторож потока: ' + String(attemptUri).slice(0, 90) + ' не отвечает → перехожу на ' + target);
-	self.toast('error', tStr('Поток не отвечает — перехожу на резерв: ') + (rec.name || target));
-	self.markPlayAttempt(target);
-	self.playUriWithRetry(target, rec.name || target, function (ok) {
-		self._deadBusy = false;
-		if (ok) self.logger.info('[radio-for-me] сторож потока: переход подтверждён → ' + target);
-		else {
-			self.logger.warn('[radio-for-me] сторож потока: переход не подтвердился — ' + target);
-			self.continueAfterBurial(primary, rec, chain, target);
-		}
-	});
+	this.gateBurial(primary, rec, chain, attemptUri);
 };
 
 // Указатель потока станции (сессионный): основной адрес → текущий адрес
@@ -2729,6 +2777,7 @@ RadioForMe.prototype.playUriWithRetry = function (uri, label, cb) {
 		if (done) return;
 		done = true;
 		self._switchBusy = false;
+		if (ok && self._replayCount) delete self._replayCount[String(uri).trim()];
 		cb(ok);
 	};
 	const attempt = function () {
@@ -2750,7 +2799,7 @@ RadioForMe.prototype.playUriWithRetry = function (uri, label, cb) {
 		}
 		setTimeout(function () {
 			if (done) return;
-						// v2.0.29: подтверждение — только устойчивый звук. Раньше хватало совпадения
+			// v2.0.29: подтверждение — только устойчивый звук. Раньше хватало совпадения
 			// uri в состоянии: MPD ставит uri в очередь, но не подключается (миг play
 			// при буферизации, потом stop) — «переход подтверждён», а звука нет.
 			// Теперь: uri совпал И статус play — перепроверка через 2,5 секунды;
@@ -2769,8 +2818,6 @@ RadioForMe.prototype.playUriWithRetry = function (uri, label, cb) {
 				if (at < 1) attempt();
 				else finish(false);
 			});
-			if (at < 1) attempt();
-			else finish(false);
 		}, 3500);
 	};
 	attempt();
