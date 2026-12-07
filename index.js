@@ -74,6 +74,9 @@
 // идёт через volumioReplaceandPlayItems (play/playerPlay тапом не вызываются).
 // Логика тапа добавлена в обёртку volumioReplaceandPlayItems: адрес подменяется
 // мутированием запроса — переключение делает само ядро (ClearQueue → play)
+// v2.0.14: перехват volumioReplaceandPlayItems не вставал — в момент загрузки
+// плагина метода на commandRouter ещё нет (ядро определяет его позже). Установка
+// отложенная: попытка каждые 500 мс до появления метода
 
 'use strict';
 
@@ -89,7 +92,7 @@ const IMAGES_DIR = path.join(__dirname, 'images');
 const LOGO_EXTS = ['png', 'ico', 'svg', 'jpg', 'gif'];
 
 // v1.7.0: версия и дата релиза — показываются в секции «О плагине»
-const PLUGIN_VERSION = 'v2.0.13'; // v2.0.13: перехват на volumioReplaceandPlayItems — реальный путь тапа из решётки
+const PLUGIN_VERSION = 'v2.0.14'; // v2.0.14: отложенная установка перехвата volumioReplaceandPlayItems
 const PLUGIN_RELEASE_DATE = '2026-12-07';
 // ---------- i18n (v2.0): русский и английский ----------
 // Словарь — в lang-en.js; переводятся только точные совпадения строк,
@@ -1986,8 +1989,15 @@ RadioForMe.prototype.installPlayInterceptor = function () {
 		// (журналы Volumio: клик по станции в браузинге даёт
 		// CoreCommandRouter::volumioReplaceandPlayItems; play/playerPlay
 		// при этом не вызываются — потому оба перехвата молчали)
-		if (typeof cr.volumioReplaceandPlayItems === 'function' && !cr.volumioReplaceandPlayItems.__rfmTap) {
+		// v2.0.14: volumioReplaceandPlayItems в момент загрузки плагина на
+		// commandRouter ещё не определён (ядро добавляет его позже) — проверка
+		// typeof уходила в предупреждение, и тап не перехватывался (журнал v2.0.13).
+		// Установка отложенная: попытка каждые 500 мс, пока метод не появится
+		const wrapReplace = function () {
+			if (cr.__rfmTapReplaced) return true;
+			if (typeof cr.volumioReplaceandPlayItems !== 'function') return false;
 			const origR = cr.volumioReplaceandPlayItems;
+			if (origR.__rfmTap) { cr.__rfmTapReplaced = true; return true; }
 			cr.volumioReplaceandPlayItems = function () {
 				try { self.tapFilterReplaceItems(arguments[0]); } catch (e) {
 					self.logger.error('[radio-for-me] tap(replace): ошибка: ' + (e && e.message ? e.message : e));
@@ -1995,9 +2005,19 @@ RadioForMe.prototype.installPlayInterceptor = function () {
 				return origR.apply(cr, arguments);
 			};
 			cr.volumioReplaceandPlayItems.__rfmTap = true;
+			cr.__rfmTapReplaced = true;
 			self.logger.info('[radio-for-me] play-перехват установлен (volumioReplaceandPlayItems): тап-переключение активно');
-		} else {
-			self.logger.warn('[radio-for-me] volumioReplaceandPlayItems недоступен — тап из решётки не перехвачен');
+			return true;
+		};
+		if (!wrapReplace()) {
+			let rTry = 0;
+			const rTimer = setInterval(function () {
+				rTry++;
+				if (wrapReplace() || rTry > 240) {
+					clearInterval(rTimer);
+					if (!wrapReplace()) self.logger.warn('[radio-for-me] volumioReplaceandPlayItems так и не появился за 2 минуты — тап не перехвачен');
+				}
+			}, 500);
 		}
 		self.logger.info('[radio-for-me] play-перехват установлен (playerPlay + play): тап-переключение активно');
 	} catch (e) {
