@@ -107,6 +107,18 @@
 // потоке спасало прямое сравнение адресов, на резерве его нет). Теперь
 // записи сравниваются по первичному адресу; в ветке «не та станция» —
 // диагностика: статус и uri играющего
+// v2.0.20: цикл тапа шагал через один — каждое переключение ставило замок
+// _tapBusy на 5 секунд, а тап внутри замка глотался молча (наследие времён,
+// когда логика жила на нескольких обёртках; теперь она в одном месте).
+// Замок сокращён до 400 мс — глотает только дубли одного тапа; пропуск
+// замка логируется
+// v2.0.21: мёртвый поток клинил процесс — красный тост ядра и тишина.
+// Сторож markPlayAttempt: если за 10 секунд после добавления в очередь
+// станция не заиграла (чужая игра попытку не снимает), поток считается
+// мёртвым — авто-переход на следующий поток цепочки, как у тапа. Погибшие
+// адреса держатся в сессионном наборе и повторно не пробуются; мертва вся
+// цепочка — учёт неудачи штатным механизмом (окно повтора, штраф, ИЗОЛЯТОР).
+// Во время прогона автопроверки сторож не работает — у прогона своя проверка
 
 'use strict';
 
@@ -122,7 +134,7 @@ const IMAGES_DIR = path.join(__dirname, 'images');
 const LOGO_EXTS = ['png', 'ico', 'svg', 'jpg', 'gif'];
 
 // v1.7.0: версия и дата релиза — показываются в секции «О плагине»
-const PLUGIN_VERSION = 'v2.0.19'; // v2.0.19: записи сравниваются по первичному адресу — цикл тапа не замирает на резерве
+const PLUGIN_VERSION = 'v2.0.21'; // v2.0.21: замок тапа 400 мс; сторож мёртвого потока — авто-переход на следующий поток цепочки
 const PLUGIN_RELEASE_DATE = '2026-12-07';
 // ---------- i18n (v2.0): русский и английский ----------
 // Словарь — в lang-en.js; переводятся только точные совпадения строк,
@@ -133,7 +145,9 @@ let R_EN = {};
 try { R_EN = require('./lang-en'); } catch (e) { R_EN = {}; }
 const R_EN_PREFIX = [['Ошибка: ', 'Error: '], ['Файл не читается: ', 'Cannot read the file: '], ['Язык сохранён: ', 'Language saved: '], ['Категории сохранены. К удалению помечено: ', 'Categories saved. Marked for deletion: '], ['О плагине — ', 'About the plugin — '],
 	['Переключено на резерв: ', 'Switched to backup: '],
-	['Возврат на основной поток: ', 'Back to primary stream: ']];
+	['Возврат на основной поток: ', 'Back to primary stream: '],
+	['Поток не отвечает — перехожу на резерв: ', 'Stream not responding — switching to backup: '],
+	['Поток не отвечает — резервов больше нет: ', 'Stream not responding — no more backups: ']];
 const SUM_RULES = [
 	['Проверка прервана — играет музыка (обработано ', 'Check aborted — music is playing (processed '],
 	['Автопроверка (', 'Auto check ('],
@@ -279,6 +293,8 @@ RadioForMe.prototype.onStop = function () {
 	if (this._idleTimer) { try { clearTimeout(this._idleTimer); } catch (e) {} this._idleTimer = null; }
 	if (this._stopTimer) { try { clearTimeout(this._stopTimer); } catch (e) {} this._stopTimer = null; }
 	if (this._pendingFail) { try { clearTimeout(this._pendingFail.timer); } catch (e) {} this._pendingFail = null; }
+	if (this._deadTimer) { try { clearTimeout(this._deadTimer); } catch (e) {} this._deadTimer = null; }
+	this._playAttempt = null;
 	if (this._sock) {
 		try { this._sock.off('pushState', this._stateHandler); this._sock.close(); } catch (e) {}
 		this._sock = null;
@@ -1567,6 +1583,9 @@ const CHK_DEFAULTS = {
 
 // Длительность ожидания «заиграла или нет» после тапа по станции
 const CHK_FAIL_WAIT = 12000;
+// v2.0.21: сколько секунд ждать начала воспроизведения после добавления в
+// очередь, прежде чем поток считать мёртвым
+const DEAD_STREAM_WAIT = 10000;
 
 
 // Свежие настройки автопроверки: config.json поверх значений по умолчанию.
@@ -2189,6 +2208,75 @@ RadioForMe.prototype.installPlayInterceptor = function () {
 	}
 };
 
+// v2.0.21: сторож мёртвого потока. markPlayAttempt фиксирует ожидание начала
+// воспроизведения после добавления в очередь; если за DEAD_STREAM_WAIT секунд
+// наша станция так и не заиграла (красный тост ядра, статус stop), поток
+// считается мёртвым — автоматический переход на следующий поток цепочки,
+// как при тапе. Погибшие адреса держатся в сессионном наборе и повторно не
+// пробуются; мертва вся цепочка — учёт неудачи штатным механизмом
+// (onPlayFail: окно повтора, штраф, ИЗОЛЯТОР). «Play» чужой станции попытку
+// не снимает — подтверждать должен именно поток нашей записи
+RadioForMe.prototype.markPlayAttempt = function (uri) {
+	const self = this;
+	const u = String(uri || '').trim();
+	if (!u || u.indexOf('http') !== 0) return;
+	if (self._checkRunning) return; // у прогона автопроверки своя проверка живости
+	if (self._deadBusy) return; // авто-переход уже в деле
+	self._playAttempt = { uri: u, ts: Date.now() };
+	if (self._deadTimer) { try { clearTimeout(self._deadTimer); } catch (e) {} }
+	self._deadTimer = setTimeout(function () {
+		self._deadTimer = null;
+		try { self.checkDeadStream(u); } catch (e) {}
+	}, DEAD_STREAM_WAIT);
+};
+
+RadioForMe.prototype.checkDeadStream = function (attemptUri) {
+	const self = this;
+	if (!self._playAttempt) return;
+	if (self._lastStatus === 'play') { self._playAttempt = null; return; }
+	const rec = findRecordByUri(attemptUri);
+	if (!rec) { self._playAttempt = null; return; }
+	// играет другая станция — пользователь ушёл сам, поток не виноват
+	const playingUri = String(self._lastStateUri || '').trim();
+	if (playingUri && playingUri !== String(attemptUri).trim()) {
+		const prec = findRecordByUri(playingUri);
+		if (!prec || String(prec.uri || '').trim() !== String(rec.uri || '').trim()) {
+			self._playAttempt = null;
+			self.logger.info('[radio-for-me] сторож потока: играет другая станция — наблюдение снято');
+			return;
+		}
+	}
+	self._playAttempt = null;
+	const chain = self.tapChain(rec);
+	const primary = String(rec.uri).trim();
+	self._deadStreams = self._deadStreams || {};
+	const deadSet = self._deadStreams[primary] = self._deadStreams[primary] || {};
+	deadSet[String(attemptUri).trim()] = true;
+	const startIdx = Math.max(0, chain.indexOf(String(attemptUri).trim()));
+	let target = null;
+	for (let k = 1; k <= chain.length; k++) {
+		const cand = chain[(startIdx + k) % chain.length];
+		if (!deadSet[String(cand).trim()]) { target = cand; break; }
+	}
+	if (!target) {
+		self.logger.warn('[radio-for-me] сторож потока: вся цепочка «' + (rec.name || primary) + '» не отвечает (' + chain.length + ' шт.)');
+		self.toast('error', tStr('Поток не отвечает — резервов больше нет: ') + (rec.name || primary));
+		self.onPlayFail(primary);
+		return;
+	}
+	self._tapPointers = self._tapPointers || {};
+	self._tapPointers[primary] = target;
+	self._deadBusy = true;
+	self.logger.warn('[radio-for-me] сторож потока: ' + String(attemptUri).slice(0, 90) + ' не отвечает → перехожу на ' + target);
+	self.toast('error', tStr('Поток не отвечает — перехожу на резерв: ') + (rec.name || target));
+	self.markPlayAttempt(target);
+	self.playUriWithRetry(target, rec.name || target, function (ok) {
+		self._deadBusy = false;
+		if (ok) self.logger.info('[radio-for-me] сторож потока: переход подтверждён → ' + target);
+		else self.logger.warn('[radio-for-me] сторож потока: переход не подтвердился — ' + target);
+	});
+};
+
 // Указатель потока станции (сессионный): основной адрес → текущий адрес
 RadioForMe.prototype.tapPointer = function (primaryUri) {
 	this._tapPointers = this._tapPointers || {};
@@ -2245,9 +2333,12 @@ RadioForMe.prototype.tapFilterPlay = function (data) {
 			self.logger.info('[radio-for-me] тап: резервов нет — ' + (rec.name || uri));
 			return data;
 		}
-		if (self._tapBusy) return data;
+		if (self._tapBusy) {
+			self.logger.info('[radio-for-me] тап-пропуск: замок тапа (400 мс)');
+			return data;
+		}
 		self._tapBusy = true;
-		setTimeout(function () { self._tapBusy = false; }, 5000);
+		setTimeout(function () { self._tapBusy = false; }, 400);
 		let idx = chain.indexOf(cur);
 		if (idx === -1) idx = 0;
 		const next = (idx + 1) % chain.length;
@@ -2337,9 +2428,12 @@ RadioForMe.prototype.tapFilterReplaceItems = function (data, name) {
 				self.logger.info('[radio-for-me] тап: резервов нет — ' + (rec.name || uri));
 				continue;
 			}
-			if (self._tapBusy) continue;
+			if (self._tapBusy) {
+				self.logger.info('[radio-for-me] тап-пропуск: замок тапа (400 мс)');
+				continue;
+			}
 			self._tapBusy = true;
-			setTimeout(function () { self._tapBusy = false; }, 5000);
+			setTimeout(function () { self._tapBusy = false; }, 400);
 			let idx = chain.indexOf(cur);
 			if (idx === -1) idx = 0;
 			const next = (idx + 1) % chain.length;
@@ -2360,6 +2454,7 @@ RadioForMe.prototype.tapFilterReplaceItems = function (data, name) {
 			}
 			self._tapPointers[primary] = cur;
 		}
+		self.markPlayAttempt(String(it.uri || '').trim());
 	}
 };
 
@@ -2378,6 +2473,7 @@ RadioForMe.prototype.playUriWithRetry = function (uri, label, cb) {
 	};
 	const attempt = function () {
 		const at = i++;
+		self.markPlayAttempt(uri);
 		try {
 			if (at > 0 && self._sock) {
 				self._sock.emit('play', { uri: uri, title: label, service: 'webradio' });
