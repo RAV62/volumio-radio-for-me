@@ -124,6 +124,16 @@
 // пока пользователь продолжает тапать). Повторная попытка ТОГО ЖЕ адреса
 // окно не сбрасывает. Тап обходит погибшие адреса: и в ветке «последний
 // выбор», и в цикле перебора резервов; живых нет — играем запрошенное как есть
+// v2.0.23: первая подача playUriWithRetry падала с ошибкой — на этом ядре
+// нет ни playerPlay, ни play (diag печатает undefined с v2.0.15); сокет —
+// первый путь подачи. Окна попыток сторожа — по адресам: переключение на
+// другой поток не отменяет окно предыдущего (320-й Европы Плюс не объявлялся
+// мёртвым). Окно снимает только звук собственной попытки; звучит другой поток
+// той же станции — попытка помечается мёртвой без переключения. Мертва вся
+// цепочка — уход на живую станцию той же категории (нет живых в категории —
+// из любых, кроме ИЗОЛЯТОРА); пять уходов подряд без звука — стоп с тостом
+// про интернет. Тосты «Резервов нет» в обеих ветках тапа (раньше — только
+// строка в журнале)
 
 'use strict';
 
@@ -139,7 +149,7 @@ const IMAGES_DIR = path.join(__dirname, 'images');
 const LOGO_EXTS = ['png', 'ico', 'svg', 'jpg', 'gif'];
 
 // v1.7.0: версия и дата релиза — показываются в секции «О плагине»
-const PLUGIN_VERSION = 'v2.0.22'; // v2.0.22: тапы не сбрасывают окно сторожа; тап обходит погибшие адреса цепочки
+const PLUGIN_VERSION = 'v2.0.23'; // v2.0.23: сокет — первый путь подачи; окна попыток по адресам; уход на другую станцию при мёртвой цепочке; тосты «Резервов нет» цепочки
 const PLUGIN_RELEASE_DATE = '2026-12-07';
 // ---------- i18n (v2.0): русский и английский ----------
 // Словарь — в lang-en.js; переводятся только точные совпадения строк,
@@ -152,7 +162,12 @@ const R_EN_PREFIX = [['Ошибка: ', 'Error: '], ['Файл не читает
 	['Переключено на резерв: ', 'Switched to backup: '],
 	['Возврат на основной поток: ', 'Back to primary stream: '],
 	['Поток не отвечает — перехожу на резерв: ', 'Stream not responding — switching to backup: '],
-	['Поток не отвечает — резервов больше нет: ', 'Stream not responding — no more backups: ']];
+	['Поток не отвечает — резервов больше нет: ', 'Stream not responding — no more backups: '],
+	// v2.0.23: тосты «резервов нет» и ухода на другую станцию
+	['Резервов нет: ', 'No backups: '],
+	['Резервов нет — остаюсь на текущем потоке', 'No backups — staying on the current stream'],
+	['Станция не отвечает — перехожу на другую: ', 'Station unresponsive — switching to another: '],
+	['Похоже, проблемы с интернетом — переходы остановлены', 'It looks like internet problems — switching stopped']];
 const SUM_RULES = [
 	['Проверка прервана — играет музыка (обработано ', 'Check aborted — music is playing (processed '],
 	['Автопроверка (', 'Auto check ('],
@@ -300,6 +315,7 @@ RadioForMe.prototype.onStop = function () {
 	if (this._pendingFail) { try { clearTimeout(this._pendingFail.timer); } catch (e) {} this._pendingFail = null; }
 	if (this._deadTimer) { try { clearTimeout(this._deadTimer); } catch (e) {} this._deadTimer = null; }
 	this._playAttempt = null;
+	this._playAttempts = {};
 	if (this._sock) {
 		try { this._sock.off('pushState', this._stateHandler); this._sock.close(); } catch (e) {}
 		this._sock = null;
@@ -1988,6 +2004,7 @@ RadioForMe.prototype.onPlayerState = function (state) {
 // Станция заиграла: снимаем штрафы и след неудачи, выводим из ИЗОЛЯТОРА
 RadioForMe.prototype.onPlaySuccess = function (uri) {
 	const self = this;
+	self._escapeRun = 0; // v2.0.23: подтверждённый звук сбрасывает серию уходов
 	self.stationUriSet(function (set) {
 		if (!set[uri]) return;
 		try {
@@ -2229,32 +2246,48 @@ RadioForMe.prototype.markPlayAttempt = function (uri) {
 	if (self._deadBusy) return; // авто-переход уже в деле
 	// v2.0.22: повторная попытка того же адреса не сбрасывает окно ожидания —
 	// иначе частые тапы по мёртвому потоку бесконечно откладывали автопереход
-	if (self._playAttempt && self._playAttempt.uri === u) return;
-	self._playAttempt = { uri: u, ts: Date.now() };
-	if (self._deadTimer) { try { clearTimeout(self._deadTimer); } catch (e) {} }
-	self._deadTimer = setTimeout(function () {
-		self._deadTimer = null;
+	// v2.0.23: окна попыток — по адресам (карта вместо одной ячейки):
+	// переключение на другой поток не отменяет окно предыдущего — мёртвый
+	// поток будет объявлен погибшим даже посреди быстрых тапов
+	self._playAttempts = self._playAttempts || {};
+	if (self._playAttempts[u]) return;
+	self._playAttempts[u] = { uri: u, ts: Date.now() };
+	setTimeout(function () {
 		try { self.checkDeadStream(u); } catch (e) {}
 	}, DEAD_STREAM_WAIT);
 };
 
 RadioForMe.prototype.checkDeadStream = function (attemptUri) {
 	const self = this;
-	if (!self._playAttempt) return;
-	if (self._lastStatus === 'play') { self._playAttempt = null; return; }
-	const rec = findRecordByUri(attemptUri);
-	if (!rec) { self._playAttempt = null; return; }
-	// играет другая станция — пользователь ушёл сам, поток не виноват
-	const playingUri = String(self._lastStateUri || '').trim();
-	if (playingUri && playingUri !== String(attemptUri).trim()) {
-		const prec = findRecordByUri(playingUri);
-		if (!prec || String(prec.uri || '').trim() !== String(rec.uri || '').trim()) {
-			self._playAttempt = null;
-			self.logger.info('[radio-for-me] сторож потока: играет другая станция — наблюдение снято');
+	const au = String(attemptUri || '').trim();
+	self._playAttempts = self._playAttempts || {};
+	if (!self._playAttempts[au]) return;
+	// v2.0.23: окно снимает только конкретный адрес; подтверждать попытку
+	// должен именно её звук — чужая игра окно не снимает
+	const clearWin = function () { delete self._playAttempts[au]; };
+	if (self._lastStatus === 'play') {
+		const nowUri = String(self._lastStateUri || '').trim();
+		if (nowUri === au) { clearWin(); return; }
+		const recNow = findRecordByUri(au);
+		const precNow = nowUri ? findRecordByUri(nowUri) : null;
+		if (recNow && precNow && String(precNow.uri || '').trim() === String(recNow.uri || '').trim()) {
+			// играет другой поток той же станции: эта попытка не звучит —
+			// помечаем мёртвым, но звучащее не трогаем (переключений нет)
+			clearWin();
+			self._deadStreams = self._deadStreams || {};
+			const prNow = String(recNow.uri || '').trim();
+			const dsNow = self._deadStreams[prNow] = self._deadStreams[prNow] || {};
+			dsNow[au] = true;
+			self.logger.warn('[radio-for-me] сторож потока: ' + au.slice(0, 90) + ' молчит — играет другой поток станции, помечен мёртвым без переключения');
 			return;
 		}
+		clearWin();
+		self.logger.info('[radio-for-me] сторож потока: играет другая станция — наблюдение снято');
+		return;
 	}
-	self._playAttempt = null;
+	const rec = findRecordByUri(au);
+	if (!rec) { clearWin(); return; }
+	clearWin();
 	const chain = self.tapChain(rec);
 	const primary = String(rec.uri).trim();
 	self._deadStreams = self._deadStreams || {};
@@ -2270,6 +2303,8 @@ RadioForMe.prototype.checkDeadStream = function (attemptUri) {
 		self.logger.warn('[radio-for-me] сторож потока: вся цепочка «' + (rec.name || primary) + '» не отвечает (' + chain.length + ' шт.)');
 		self.toast('error', tStr('Поток не отвечает — резервов больше нет: ') + (rec.name || primary));
 		self.onPlayFail(primary);
+		// v2.0.23: мёртвая цепочка не должна оставлять тишину — уходим на другую станцию
+		self.escapeToAnotherStation(primary, rec);
 		return;
 	}
 	self._tapPointers = self._tapPointers || {};
@@ -2282,6 +2317,84 @@ RadioForMe.prototype.checkDeadStream = function (attemptUri) {
 		self._deadBusy = false;
 		if (ok) self.logger.info('[radio-for-me] сторож потока: переход подтверждён → ' + target);
 		else self.logger.warn('[radio-for-me] сторож потока: переход не подтвердился — ' + target);
+	});
+};
+
+// v2.0.23: уход на другую станцию, когда вся цепочка мертва. Цель — живая
+// станция той же категории (нет живых в категории — из любых, кроме ИЗОЛЯТОРА).
+// Защита от «всё мертво»: пять уходов подряд без подтверждённого звука — стоп
+// с тостом про интернет; успешный звук счётчик сбрасывает
+RadioForMe.prototype.escapeToAnotherStation = function (primary, rec) {
+	const self = this;
+	if (self._checkRunning || self._deadBusy) return;
+	if (self._lastStatus === 'play') return; // звучит другая станция — не мешаем
+	let current = [];
+	try {
+		const arr = JSON.parse(fs.readFileSync(FAVOURITES_FILE, 'utf8'));
+		if (Array.isArray(arr)) current = arr;
+	} catch (e) {}
+	if (!current.length) return;
+	const data = readDataFile();
+	const dataMap = {};
+	for (const r of data.stations) {
+		if (!r || !r.uri) continue;
+		dataMap[String(r.uri).trim()] = r;
+		if (Array.isArray(r.alternates)) {
+			for (const a of r.alternates) dataMap[String(a).trim()] = r;
+		}
+	}
+	const cat = self.categoryOf(primary, data) || '';
+	const dead = self._deadStreams || {};
+	const alive = [];
+	const sameCat = [];
+	for (const e of current) {
+		const u = String((e && e.uri) || '').trim();
+		if (!u) continue;
+		const r = dataMap[u];
+		if (!r) continue;
+		if (r.category === QUARANTINE_CAT) continue;
+		const pr = String(r.uri || '').trim();
+		const chain2 = [pr];
+		if (Array.isArray(r.alternates)) {
+			for (const a of r.alternates) {
+				const t = String(a || '').trim();
+				if (t && chain2.indexOf(t) === -1) chain2.push(t);
+			}
+		}
+		const ds = dead[pr] || null;
+		let allDead = false;
+		if (ds) {
+			allDead = true;
+			for (const x of chain2) { if (!ds[x]) { allDead = false; break; } }
+		}
+		if (allDead) continue; // вся цепочка этой станции мертва
+		const c = self.categoryOf(u, data) || '';
+		alive.push({ r: r });
+		if (cat && c === cat) sameCat.push({ r: r });
+	}
+	const pool = sameCat.length ? sameCat : alive;
+	let cand = null;
+	for (const x of pool) {
+		const u = String(x.r.uri || '').trim();
+		if (u && u !== String(primary).trim()) { cand = x; break; }
+	}
+	if (!cand) {
+		self.logger.warn('[radio-for-me] уход: живых станций не найдено — остаёмся как есть');
+		return;
+	}
+	self._escapeRun = (self._escapeRun || 0) + 1;
+	if (self._escapeRun >= 5) {
+		self._escapeRun = 0;
+		self.logger.warn('[radio-for-me] уход: пять переходов подряд без звука — остановка, похоже, проблемы с интернетом');
+		self.toast('error', tStr('Похоже, проблемы с интернетом — переходы остановлены'));
+		return;
+	}
+	const target = String(cand.r.uri).trim();
+	const label = cand.r.name || target;
+	self.logger.warn('[radio-for-me] уход на другую станцию: ' + label + ' (' + target + ')');
+	self.toast('error', tStr('Станция не отвечает — перехожу на другую: ') + label);
+	self.playUriWithRetry(target, label, function (ok) {
+		if (ok) { self._escapeRun = 0; self.logger.info('[radio-for-me] уход подтверждён → ' + target); }
 	});
 };
 
@@ -2339,6 +2452,7 @@ RadioForMe.prototype.tapFilterPlay = function (data) {
 		// Повторный тап по играющей станции: следующий поток цепочки
 		if (chain.length < 2) {
 			self.logger.info('[radio-for-me] тап: резервов нет — ' + (rec.name || uri));
+			self.toast('info', tStr('Резервов нет: ') + (rec.name || uri));
 			return data;
 		}
 		if (self._tapBusy) {
@@ -2359,6 +2473,7 @@ RadioForMe.prototype.tapFilterPlay = function (data) {
 		}
 		if (next === -1) {
 			self.logger.info('[radio-for-me] тап: живых резервов нет — остаюсь на текущем потоке');
+			self.toast('info', tStr('Резервов нет — остаюсь на текущем потоке'));
 			return data;
 		}
 		const target = chain[next];
@@ -2461,6 +2576,7 @@ RadioForMe.prototype.tapFilterReplaceItems = function (data, name) {
 		if (sameStation) {
 			if (chain.length < 2) {
 				self.logger.info('[radio-for-me] тап: резервов нет — ' + (rec.name || uri));
+				self.toast('info', tStr('Резервов нет: ') + (rec.name || uri));
 				continue;
 			}
 			if (self._tapBusy) {
@@ -2481,6 +2597,7 @@ RadioForMe.prototype.tapFilterReplaceItems = function (data, name) {
 			}
 			if (next === -1) {
 				self.logger.info('[radio-for-me] тап: живых резервов нет — остаюсь на текущем потоке');
+				self.toast('info', tStr('Резервов нет — остаюсь на текущем потоке'));
 				continue;
 			}
 			const target = chain[next];
@@ -2537,10 +2654,12 @@ RadioForMe.prototype.playUriWithRetry = function (uri, label, cb) {
 		const at = i++;
 		self.markPlayAttempt(uri);
 		try {
-			if (at > 0 && self._sock) {
+			// v2.0.23: сокет — первый путь подачи (настоящий путь ядра: UI играет
+			// только через него; playerPlay/play на этом ядре отсутствуют — diag
+			// печатает undefined с самой v2.0.15, первая подача падала в catch)
+			if (self._sock) {
 				self._sock.emit('play', { uri: uri, title: label, service: 'webradio' });
 			} else {
-				// v2.0.12: первая подача — через реальный путь воспроизведения
 				const d = { uri: uri, service: 'webradio', title: label };
 				if (typeof self.commandRouter.playerPlay === 'function') self.commandRouter.playerPlay(d);
 				else self.commandRouter.play(d);
