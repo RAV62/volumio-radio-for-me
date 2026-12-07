@@ -166,7 +166,7 @@ const IMAGES_DIR = path.join(__dirname, 'images');
 const LOGO_EXTS = ['png', 'ico', 'svg', 'jpg', 'gif'];
 
 // v1.7.0: версия и дата релиза — показываются в секции «О плагине»
-const PLUGIN_VERSION = 'v2.0.26'; // v2.0.25: вердикт о мёртвой цепочке — только по свежему состоянию с перепроверкой
+const PLUGIN_VERSION = 'v2.0.27'; // v2.0.27: мёртвая цепочка — тост «Нет рабочих потоков», выбор станции за пользователем
 const PLUGIN_RELEASE_DATE = '2026-12-07';
 // ---------- i18n (v2.0): русский и английский ----------
 // Словарь — в lang-en.js; переводятся только точные совпадения строк,
@@ -180,11 +180,10 @@ const R_EN_PREFIX = [['Ошибка: ', 'Error: '], ['Файл не читает
 	['Возврат на основной поток: ', 'Back to primary stream: '],
 	['Поток не отвечает — перехожу на резерв: ', 'Stream not responding — switching to backup: '],
 	['Поток не отвечает — резервов больше нет: ', 'Stream not responding — no more backups: '],
-	// v2.0.23: тосты «резервов нет» и ухода на другую станцию
+	// v2.0.23: тост «резервов нет»; v2.0.27: «нет рабочих потоков»
 	['Резервов нет: ', 'No backups: '],
 	['Резервов нет — остаюсь на текущем потоке', 'No backups — staying on the current stream'],
-	['Станция не отвечает — перехожу на другую: ', 'Station unresponsive — switching to another: '],
-	['Похоже, проблемы с интернетом — переходы остановлены', 'It looks like internet problems — switching stopped']];
+	['Нет рабочих потоков: ', 'No working streams: ']];
 const SUM_RULES = [
 	['Проверка прервана — играет музыка (обработано ', 'Check aborted — music is playing (processed '],
 	['Автопроверка (', 'Auto check ('],
@@ -2021,7 +2020,6 @@ RadioForMe.prototype.onPlayerState = function (state) {
 // Станция заиграла: снимаем штрафы и след неудачи, выводим из ИЗОЛЯТОРА
 RadioForMe.prototype.onPlaySuccess = function (uri) {
 	const self = this;
-	self._escapeRun = 0; // v2.0.23: подтверждённый звук сбрасывает серию уходов
 	self.stationUriSet(function (set) {
 		if (!set[uri]) return;
 		try {
@@ -2329,10 +2327,9 @@ RadioForMe.prototype.confirmChainDead = function (primary, rec, chain) {
 	};
 	const verdict = function () {
 		self.logger.warn('[radio-for-me] сторож потока: вся цепочка «' + (rec.name || primary) + '» не отвечает (' + chain.length + ' шт.)');
-		self.toast('error', tStr('Поток не отвечает — резервов больше нет: ') + (rec.name || primary));
+		self.toast('error', tStr('Нет рабочих потоков: ') + (rec.name || primary));
 		self.onPlayFail(primary);
-		// v2.0.23: мёртвая цепочка не должна оставлять тишину — уходим на другую станцию
-		self.escapeToAnotherStation(primary, rec);
+		// v2.0.27: выбор следующей станции — за пользователем; ИЗОЛЯТОР сделает автопроверка
 	};
 	self.freshPlaying(function (st, nowUri) {
 		if (st === 'play') { alive(nowUri); return; }
@@ -2449,80 +2446,6 @@ RadioForMe.prototype.continueAfterBurial = function (primary, rec, chain, attemp
 			self.logger.warn('[radio-for-me] сторож потока: переход не подтвердился — ' + target);
 			self.continueAfterBurial(primary, rec, chain, target);
 		}
-	});
-};
-
-RadioForMe.prototype.escapeToAnotherStation = function (primary, rec) {
-	const self = this;
-	if (self._checkRunning || self._deadBusy) return;
-	if (self._lastStatus === 'play') return; // звучит другая станция — не мешаем
-	let current = [];
-	try {
-		const arr = JSON.parse(fs.readFileSync(FAVOURITES_FILE, 'utf8'));
-		if (Array.isArray(arr)) current = arr;
-	} catch (e) {}
-	if (!current.length) return;
-	const data = readDataFile();
-	const dataMap = {};
-	for (const r of data.stations) {
-		if (!r || !r.uri) continue;
-		dataMap[String(r.uri).trim()] = r;
-		if (Array.isArray(r.alternates)) {
-			for (const a of r.alternates) dataMap[String(a).trim()] = r;
-		}
-	}
-	const cat = self.categoryOf(primary, data) || '';
-	const dead = self._deadStreams || {};
-	const alive = [];
-	const sameCat = [];
-	for (const e of current) {
-		const u = String((e && e.uri) || '').trim();
-		if (!u) continue;
-		const r = dataMap[u];
-		if (!r) continue;
-		if (r.category === QUARANTINE_CAT) continue;
-		const pr = String(r.uri || '').trim();
-		const chain2 = [pr];
-		if (Array.isArray(r.alternates)) {
-			for (const a of r.alternates) {
-				const t = String(a || '').trim();
-				if (t && chain2.indexOf(t) === -1) chain2.push(t);
-			}
-		}
-		const ds = dead[pr] || null;
-		let allDead = false;
-		if (ds) {
-			allDead = true;
-			for (const x of chain2) { if (!ds[x]) { allDead = false; break; } }
-		}
-		if (allDead) continue; // вся цепочка этой станции мертва
-		const c = self.categoryOf(u, data) || '';
-		alive.push({ r: r });
-		if (cat && c === cat) sameCat.push({ r: r });
-	}
-	const pool = sameCat.length ? sameCat : alive;
-	let cand = null;
-	for (const x of pool) {
-		const u = String(x.r.uri || '').trim();
-		if (u && u !== String(primary).trim()) { cand = x; break; }
-	}
-	if (!cand) {
-		self.logger.warn('[radio-for-me] уход: живых станций не найдено — остаёмся как есть');
-		return;
-	}
-	self._escapeRun = (self._escapeRun || 0) + 1;
-	if (self._escapeRun >= 5) {
-		self._escapeRun = 0;
-		self.logger.warn('[radio-for-me] уход: пять переходов подряд без звука — остановка, похоже, проблемы с интернетом');
-		self.toast('error', tStr('Похоже, проблемы с интернетом — переходы остановлены'));
-		return;
-	}
-	const target = String(cand.r.uri).trim();
-	const label = cand.r.name || target;
-	self.logger.warn('[radio-for-me] уход на другую станцию: ' + label + ' (' + target + ')');
-	self.toast('error', tStr('Станция не отвечает — перехожу на другую: ') + label);
-	self.playUriWithRetry(target, label, function (ok) {
-		if (ok) { self._escapeRun = 0; self.logger.info('[radio-for-me] уход подтверждён → ' + target); }
 	});
 };
 
