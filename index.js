@@ -65,6 +65,11 @@
 // по играющей станции — следующий поток цепочки по кругу; тап по неиграющей —
 // последний выбранный поток (сессионная память). Сравнение версий в модуле
 // обновлений понимает любое число сегментов (было — только первые три)
+// v2.0.12: тап не срабатывал — вызов воспроизведения из решётки идёт через
+// commandRouter.playerPlay, а не commandRouter.play (журнал: обёртка не видела
+// вызовов). Перехват установлен на оба метода; фильтр по service снят (тап
+// приходит со service mywebradio); вход перехвата и тихие ветки логируются
+// (play-вход / tap-пропуск); первая подача при переключении — тоже playerPlay
 
 'use strict';
 
@@ -80,7 +85,7 @@ const IMAGES_DIR = path.join(__dirname, 'images');
 const LOGO_EXTS = ['png', 'ico', 'svg', 'jpg', 'gif'];
 
 // v1.7.0: версия и дата релиза — показываются в секции «О плагине»
-const PLUGIN_VERSION = 'v2.0.11'; // v2.0.11: тап через перехват play (v2.0.10.1), версия нормализована до трёх сегментов
+const PLUGIN_VERSION = 'v2.0.12'; // v2.0.12: перехват перенесён на реальный путь воспроизведения (playerPlay)
 const PLUGIN_RELEASE_DATE = '2026-12-07';
 // ---------- i18n (v2.0): русский и английский ----------
 // Словарь — в lang-en.js; переводятся только точные совпадения строк,
@@ -1958,14 +1963,22 @@ RadioForMe.prototype.installPlayInterceptor = function () {
 	try {
 		if (!cr || cr.__rfmTapPatched) return;
 		cr.__rfmTapPatched = true;
-		const origPlay = cr.play;
-		cr.play = function (data) {
-			let d = data;
-			try { d = self.tapFilterPlay(data); } catch (e) { d = data; }
-			if (d && d.__rfmSkip) return libQ.resolve(); // своя подача уже сделана
-			return origPlay.call(cr, (d === undefined ? data : d));
+		// v2.0.12: реальный путь воспроизведения из решётки — playerPlay
+		// (журнал v2.0.11: обёртка play не видела ни одного вызова тапа).
+		// Вешаем на оба метода и логируем вход — тихих путей больше нет
+		const wrapOne = function (name) {
+			const orig = cr[name];
+			if (typeof orig !== 'function') return;
+			cr[name] = function (data) {
+				let d = data;
+				try { d = self.tapFilterPlay(data); } catch (e) { d = data; }
+				if (d && d.__rfmSkip) return libQ.resolve(); // своя подача уже сделана
+				return orig.call(cr, (d === undefined ? data : d));
+			};
 		};
-		self.logger.info('[radio-for-me] play-перехват установлен: тап-переключение активно');
+		wrapOne('playerPlay');
+		wrapOne('play');
+		self.logger.info('[radio-for-me] play-перехват установлен (playerPlay + play): тап-переключение активно');
 	} catch (e) {
 		self.logger.error('[radio-for-me] installPlayInterceptor: ' + e.message);
 	}
@@ -1996,11 +2009,17 @@ RadioForMe.prototype.tapFilterPlay = function (data) {
 	if (self._switchBusy) return data; // своя собственная подача — без логики
 	const uri = String(data.uri || '').trim();
 	if (!uri) return data;
-	const service = String(data.service || '');
-	if (service && service !== 'webradio') return data;
+	// v2.0.12: фильтр по service снят — тап из решётки приходит со своим
+	// значением service (mywebradio и т.п.); принадлежность станции
+	// надёжно определяется адресом через findRecordByUri
+	if (uri.indexOf('http') !== 0) return data;
+	self.logger.info('[radio-for-me] play-вход: service=' + String(data.service || '') + ' uri=' + uri.slice(0, 120));
 
 	const rec = findRecordByUri(uri);
-	if (!rec) return data; // не наша станция — пропускаем как есть
+	if (!rec) {
+		self.logger.info('[radio-for-me] tap-пропуск: запись не найдена');
+		return data; // не наша станция — пропускаем как есть
+	}
 	const chain = self.tapChain(rec);
 	const primary = String(rec.uri).trim();
 	const playingUri = String(self._lastStateUri || '').trim();
@@ -2066,7 +2085,10 @@ RadioForMe.prototype.playUriWithRetry = function (uri, label, cb) {
 			if (at > 0 && self._sock) {
 				self._sock.emit('play', { uri: uri, title: label, service: 'webradio' });
 			} else {
-				self.commandRouter.play({ uri: uri, service: 'webradio', title: label });
+				// v2.0.12: первая подача — через реальный путь воспроизведения
+				const d = { uri: uri, service: 'webradio', title: label };
+				if (typeof self.commandRouter.playerPlay === 'function') self.commandRouter.playerPlay(d);
+				else self.commandRouter.play(d);
 			}
 		} catch (e) {
 			self.logger.error('[radio-for-me] play: ' + e.message);
