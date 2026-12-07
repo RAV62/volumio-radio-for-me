@@ -275,6 +275,11 @@ in two places.
 ---
 
 ## Version history (кратко)
+- **v2.0.18** — настоящий адресат добавлений в очередь найден: CoreStateMachine
+  (живой журнал тапа: CoreStateMachine::addQueueItems печатает «Adding Item
+  to queue»). Обёртка на commandRouter.addQueueItems тапов не видит — ядро
+  зовёт stateMachine напрямую. Обёртка установлена прямо на экземпляр
+  stateMachine (addQueueItems — тап-логика, clearAddPlayItems — наблюдение)
 - **v2.0.17** — перехват очереди работал, но первым по цепочке тапа шёл
   clearAddPlayItems с пустым объектом («Preload queue cleared»): он съедал
   250-мс дебаунс, и настоящий addQueueItems с адресом молча пропускался.

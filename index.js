@@ -94,6 +94,12 @@
 // логика живёт ТОЛЬКО на addQueueItems (там уже готовый uri из решётки),
 // остальные методы очереди — диагностический лог без дебаунса; в лог добавлены
 // имя метода и предпросмотр аргумента при пустом uri
+// v2.0.18: адресат реальных добавлений найден — CoreStateMachine (живой
+// журнал тапа: CoreStateMachine::addQueueItems, следом «Adding Item to
+// queue: http://…»). Обёртка на commandRouter.addQueueItems тапов не видит —
+// ядро зовёт stateMachine напрямую. Обёртка ставится прямо на экземпляр
+// stateMachine: addQueueItems — тап-логика, clearAddPlayItems — наблюдение;
+// если stateMachine в момент загрузки ещё не создан — попытки каждые 500 мс
 
 'use strict';
 
@@ -109,7 +115,7 @@ const IMAGES_DIR = path.join(__dirname, 'images');
 const LOGO_EXTS = ['png', 'ico', 'svg', 'jpg', 'gif'];
 
 // v1.7.0: версия и дата релиза — показываются в секции «О плагине»
-const PLUGIN_VERSION = 'v2.0.17'; // v2.0.17: тап-логика на addQueueItems, остальные методы очереди — наблюдение
+const PLUGIN_VERSION = 'v2.0.18'; // v2.0.18: перехват на CoreStateMachine.addQueueItems — там реальный uri тапа
 const PLUGIN_RELEASE_DATE = '2026-12-07';
 // ---------- i18n (v2.0): русский и английский ----------
 // Словарь — в lang-en.js; переводятся только точные совпадения строк,
@@ -1971,6 +1977,54 @@ RadioForMe.prototype.onPlaySuccess = function (uri) {
 	});
 };
 
+// v2.0.18: перехват на самой машине состояний — настоящий адресат добавлений
+// в очередь (живой журнал тапа: CoreStateMachine::addQueueItems, следом
+// «Adding Item to queue: http://…»). Обёртка на commandRouter.addQueueItems
+// реальных тапов не видит: ядро зовёт stateMachine напрямую. Если stateMachine
+// ещё не создан в момент загрузки плагина — попытка каждые 500 мс до 2 минут
+RadioForMe.prototype.installStateMachineHook = function () {
+	const self = this;
+	const cr = this.commandRouter;
+	const ATTEMPTS = 240; // 240 × 500 мс = 2 минуты
+	let n = 0;
+	const tryWrap = function () {
+		try {
+			const sm = cr && cr.stateMachine;
+			if (!sm) { if (++n < ATTEMPTS) setTimeout(tryWrap, 500); return; }
+			if (sm.__rfmTapPatched) return;
+			sm.__rfmTapPatched = true;
+			const wrapSm = function (name) {
+				try {
+					let owner = sm;
+					let desc = Object.getOwnPropertyDescriptor(sm, name);
+					if (!desc) {
+						owner = Object.getPrototypeOf(sm);
+						if (!owner) return;
+						desc = Object.getOwnPropertyDescriptor(owner, name);
+					}
+					if (!desc || typeof desc.value !== 'function') return;
+					if (desc.value.__rfmTap) return;
+					const orig = desc.value;
+					const fn = function () {
+						const args = Array.prototype.slice.call(arguments);
+						try { self.tapFilterReplaceItems(args[0], 'sm.' + name); } catch (e) {
+							self.logger.error('[radio-for-me] tap(sm.' + name + '): ' + (e && e.message ? e.message : e));
+						}
+						return orig.apply(this, args);
+					};
+					fn.__rfmTap = true;
+					try { Object.defineProperty(owner, name, { value: fn, writable: true, configurable: true }); }
+					catch (e1) {}
+					self.logger.info('[radio-for-me] play-перехват установлен: sm/' + name);
+				} catch (e) {}
+			};
+			wrapSm('addQueueItems');
+			wrapSm('clearAddPlayItems');
+		} catch (e) {}
+	};
+	tryWrap();
+};
+
 // v2.0.11: тап-переключение по перехвату воспроизведения.
 // Каждый тап по PLAY (и по любому пункту наших списков) проходит через
 // commandRouter.play — обёртка видит адрес и решает:
@@ -1987,6 +2041,8 @@ RadioForMe.prototype.installPlayInterceptor = function () {
 	try {
 		if (!cr || cr.__rfmTapPatched) return;
 		cr.__rfmTapPatched = true;
+		// v2.0.18: машина состояний — настоящий адресат добавлений в очередь
+		self.installStateMachineHook();
 		// v2.0.15: перехват вешаем и на экземпляр, и на прототип класса
 		// commandRouter (ядро может вызывать метод через другой экземпляр).
 		// Кандидаты ищутся по подстрокам play/replace без учёта регистра,
@@ -2222,7 +2278,7 @@ RadioForMe.prototype.tapFilterReplaceItems = function (data, name) {
 	// уже готовый uri из решётки (живой журнал: «Adding Item to queue: http://…»).
 	// clearAddPlayItems и pushQueueItems — только наблюдение: их вызовы приходят
 	// с пустым объектом и раньше съедали дебаунс, пропуская настоящий вызов
-	const isQueue = name === 'addQueueItems';
+	const isQueue = name === 'addQueueItems' || name === 'sm.addQueueItems'; // v2.0.18: и на машине состояний
 	if (!isQueue) {
 		self.logger.info('[radio-for-me] play-вход(' + (name || '?') + '): наблюдение — обработка только на addQueueItems');
 		return;
