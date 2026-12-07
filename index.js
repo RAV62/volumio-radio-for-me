@@ -77,6 +77,10 @@
 // v2.0.14: перехват volumioReplaceandPlayItems не вставал — в момент загрузки
 // плагина метода на commandRouter ещё нет (ядро определяет его позже). Установка
 // отложенная: попытка каждые 500 мс до появления метода
+// v2.0.15: метод не находится на экземпляре commandRouter даже когда ядро
+// его вызывает. Обёртка ставится и на экземпляр, и на прототип класса (класс
+// ищется в require.cache), имена кандидатов — по подстрокам play/replace без
+// учёта регистра; diag печатает конструктор объекта и найденные методы
 
 'use strict';
 
@@ -92,7 +96,7 @@ const IMAGES_DIR = path.join(__dirname, 'images');
 const LOGO_EXTS = ['png', 'ico', 'svg', 'jpg', 'gif'];
 
 // v1.7.0: версия и дата релиза — показываются в секции «О плагине»
-const PLUGIN_VERSION = 'v2.0.14'; // v2.0.14: отложенная установка перехвата volumioReplaceandPlayItems
+const PLUGIN_VERSION = 'v2.0.15'; // v2.0.15: перехват на прототипе класса commandRouter + диагностика установки
 const PLUGIN_RELEASE_DATE = '2026-12-07';
 // ---------- i18n (v2.0): русский и английский ----------
 // Словарь — в lang-en.js; переводятся только точные совпадения строк,
@@ -1970,56 +1974,120 @@ RadioForMe.prototype.installPlayInterceptor = function () {
 	try {
 		if (!cr || cr.__rfmTapPatched) return;
 		cr.__rfmTapPatched = true;
-		// v2.0.12: реальный путь воспроизведения из решётки — playerPlay
-		// (журнал v2.0.11: обёртка play не видела ни одного вызова тапа).
-		// Вешаем на оба метода и логируем вход — тихих путей больше нет
-		const wrapOne = function (name) {
-			const orig = cr[name];
-			if (typeof orig !== 'function') return;
-			cr[name] = function (data) {
-				let d = data;
-				try { d = self.tapFilterPlay(data); } catch (e) { d = data; }
-				if (d && d.__rfmSkip) return libQ.resolve(); // своя подача уже сделана
-				return orig.call(cr, (d === undefined ? data : d));
-			};
+		// v2.0.15: перехват вешаем и на экземпляр, и на прототип класса
+		// commandRouter (ядро может вызывать метод через другой экземпляр).
+		// Кандидаты ищутся по подстрокам play/replace без учёта регистра,
+		// класс дополнительно достаётся из require.cache. Диагностика (diag)
+		// печатает всё, что доступно, — тихих путей больше нет
+		const proto = Object.getPrototypeOf(cr) || {};
+		const isReplaceName = function (n) { return /replace/i.test(n) && /play/i.test(n); };
+		const isPlayName = function (n) { return n === 'play' || n === 'playerPlay' || n === 'volumioPlay'; };
+		const names = [];
+		const scan = function (obj) {
+			try {
+				Object.getOwnPropertyNames(obj).forEach(function (n) {
+					if (typeof obj[n] === 'function' && (isReplaceName(n) || isPlayName(n)) && names.indexOf(n) === -1) names.push(n);
+				});
+			} catch (e) {}
 		};
-		wrapOne('playerPlay');
-		wrapOne('play');
-		// v2.0.13: путь тапа из решётки — volumioReplaceandPlayItems
-		// (журналы Volumio: клик по станции в браузинге даёт
-		// CoreCommandRouter::volumioReplaceandPlayItems; play/playerPlay
-		// при этом не вызываются — потому оба перехвата молчали)
-		// v2.0.14: volumioReplaceandPlayItems в момент загрузки плагина на
-		// commandRouter ещё не определён (ядро добавляет его позже) — проверка
-		// typeof уходила в предупреждение, и тап не перехватывался (журнал v2.0.13).
-		// Установка отложенная: попытка каждые 500 мс, пока метод не появится
-		const wrapReplace = function () {
-			if (cr.__rfmTapReplaced) return true;
-			if (typeof cr.volumioReplaceandPlayItems !== 'function') return false;
-			const origR = cr.volumioReplaceandPlayItems;
-			if (origR.__rfmTap) { cr.__rfmTapReplaced = true; return true; }
-			cr.volumioReplaceandPlayItems = function () {
-				try { self.tapFilterReplaceItems(arguments[0]); } catch (e) {
-					self.logger.error('[radio-for-me] tap(replace): ошибка: ' + (e && e.message ? e.message : e));
-				}
-				return origR.apply(cr, arguments);
-			};
-			cr.volumioReplaceandPlayItems.__rfmTap = true;
-			cr.__rfmTapReplaced = true;
-			self.logger.info('[radio-for-me] play-перехват установлен (volumioReplaceandPlayItems): тап-переключение активно');
-			return true;
+		scan(cr); scan(proto);
+		// класс commandRouter — по require.cache: экземпляр у ядра может быть
+		// другим, а прототип у класса общий
+		let crClass = null;
+		try {
+			const m = require('/volumio/app/commandRouter.js');
+			if (m && m.prototype) crClass = m;
+		} catch (e) {}
+		if (!crClass) {
+			try {
+				Object.keys(require.cache).some(function (k) {
+					const ex = require.cache[k] && require.cache[k].exports;
+					if (ex && ex.prototype && typeof ex.prototype.volumioReplaceandPlayItems === 'function') { crClass = ex; return true; }
+					return false;
+				});
+			} catch (e) {}
+		}
+		if (crClass) {
+			try {
+				Object.getOwnPropertyNames(crClass.prototype).forEach(function (n) {
+					if (typeof crClass.prototype[n] === 'function' && (isReplaceName(n) || isPlayName(n)) && names.indexOf(n) === -1) names.push(n);
+				});
+			} catch (e) {}
+		}
+		// диагностика: что реально доступно на экземпляре, прототипе и классе
+		setTimeout(function () {
+			try {
+				const cName = (cr && cr.constructor && cr.constructor.name) || '?';
+				const cls = crClass ? (crClass.name || 'anon') : 'не найден';
+				self.logger.info('[radio-for-me] diag: commandRouter=' + cName +
+					'; класс=' + cls +
+					'; replace-методы=[' + names.filter(isReplaceName).join(', ') + ']' +
+					'; typeof: play=' + (typeof cr.play) +
+					', playerPlay=' + (typeof cr.playerPlay) +
+					', volumioReplaceandPlayItems=' + (typeof cr.volumioReplaceandPlayItems) +
+					' (прототип: ' + (typeof proto.volumioReplaceandPlayItems) + ')' +
+					' (класс: ' + (crClass ? typeof crClass.prototype.volumioReplaceandPlayItems : '-') + ')');
+			} catch (e) {}
+		}, 3000);
+		const wrapped = [];
+		const pending = names.slice();
+		const wrapOn = function (obj, name, tag, isReplace) {
+			try {
+				obj.__rfmTapNames = obj.__rfmTapNames || {};
+				if (obj.__rfmTapNames[name]) return true;
+				const desc = Object.getOwnPropertyDescriptor(obj, name);
+				if (!desc || typeof desc.value !== 'function') return false;
+				if (desc.value.__rfmTap) { obj.__rfmTapNames[name] = true; return true; }
+				const orig = desc.value;
+				const fn = function () {
+					const args = Array.prototype.slice.call(arguments);
+					try {
+						if (isReplace) {
+							self.tapFilterReplaceItems(args[0]);
+						} else {
+							const d = self.tapFilterPlay(args[0]);
+							if (d && d.__rfmSkip) return libQ.resolve();
+							if (d !== undefined) args[0] = d;
+						}
+					} catch (e) {
+						self.logger.error('[radio-for-me] tap(' + name + '): ' + (e && e.message ? e.message : e));
+					}
+					return orig.apply(this, args);
+				};
+				fn.__rfmTap = true;
+				obj.__rfmTapNames[name] = true;
+				Object.defineProperty(obj, name, { value: fn, writable: true, configurable: true, enumerable: desc.enumerable });
+				wrapped.push(tag + '/' + name);
+				return true;
+			} catch (e) { return false; }
 		};
-		if (!wrapReplace()) {
+		const wrapMethod = function (name) {
+			const isReplace = isReplaceName(name);
+			if (Object.prototype.hasOwnProperty.call(cr, name)) return wrapOn(cr, name, 'own', isReplace);
+			if (Object.prototype.hasOwnProperty.call(proto, name)) return wrapOn(proto, name, 'proto', isReplace);
+			if (crClass && Object.prototype.hasOwnProperty.call(crClass.prototype, name)) return wrapOn(crClass.prototype, name, 'class', isReplace);
+			return false;
+		};
+		const tick = function () {
+			const still = [];
+			for (let i = 0; i < pending.length; i++) { if (!wrapMethod(pending[i])) still.push(pending[i]); }
+			pending.length = 0;
+			for (let j = 0; j < still.length; j++) pending.push(still[j]);
+			return pending.length === 0;
+		};
+		if (tick()) {
+			self.logger.info('[radio-for-me] play-перехват установлен: ' + wrapped.join(', '));
+		} else {
 			let rTry = 0;
 			const rTimer = setInterval(function () {
 				rTry++;
-				if (wrapReplace() || rTry > 240) {
+				if (tick() || rTry > 240) {
 					clearInterval(rTimer);
-					if (!wrapReplace()) self.logger.warn('[radio-for-me] volumioReplaceandPlayItems так и не появился за 2 минуты — тап не перехвачен');
+					if (pending.length) self.logger.warn('[radio-for-me] перехват не встал за 2 минуты — не найдены: ' + pending.join(', ') + ' (см. diag выше)');
+					else self.logger.info('[radio-for-me] play-перехват установлен: ' + wrapped.join(', '));
 				}
 			}, 500);
 		}
-		self.logger.info('[radio-for-me] play-перехват установлен (playerPlay + play): тап-переключение активно');
 	} catch (e) {
 		self.logger.error('[radio-for-me] installPlayInterceptor: ' + e.message);
 	}
@@ -2116,6 +2184,9 @@ RadioForMe.prototype.tapFilterReplaceItems = function (data) {
 	const self = this;
 	if (!data) return;
 	if (self._switchBusy) return; // автопроверка переключает сама — не мешаем
+	const nowTap = Date.now();
+	if (self._tapDebounce && nowTap - self._tapDebounce < 250) return; // один тап — одна обработка
+	self._tapDebounce = nowTap;
 	const items = [];
 	if (Array.isArray(data)) { for (const it of data) if (it && typeof it === 'object') items.push(it); }
 	else if (Array.isArray(data.list)) { for (const it of data.list) if (it && typeof it === 'object') items.push(it); }
