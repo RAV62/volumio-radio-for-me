@@ -61,10 +61,12 @@
 // v2.0.9: экспорт JSON и M3U берёт категорию станции той же цепочкой, что и
 // интерфейс: categoryOf (ИЗОЛЯТОР, ручные назначения config.json, карта и записи
 // библиотеки stations.json), запасной источник — stations-data.json
-// v2.0.10: повторный тап по играющей станции (останов → снова та же станция
-// в течение 10 секунд) переключает на следующий поток цепочки — резерв по
-// кругу, с тостом и записью в журнал. Переключение сессионное: адрес в
-// нативном списке не переписывается, привязки категорий и логотипов не рвутся
+// v2.0.10: повторный тап по играющей станции — переключение на резервный
+// поток цепочки (останов → снова та же станция, окно 10 секунд)
+// v2.0.10.1: тап переделан на перехват commandRouter.play: тап по УЖЕ играющей
+// станции сдвигает указатель потока по кругу (основной → резервы → основной);
+// тап по станции, когда играет другая или тишина, подставляет последний
+// выбранный поток этой станции (сессионная память, рестарт — на основной)
 
 'use strict';
 
@@ -80,8 +82,8 @@ const IMAGES_DIR = path.join(__dirname, 'images');
 const LOGO_EXTS = ['png', 'ico', 'svg', 'jpg', 'gif'];
 
 // v1.7.0: версия и дата релиза — показываются в секции «О плагине»
-const PLUGIN_VERSION = 'v2.0.10'; // v2.0.10: повторный тап по станции — переключение на резервный поток
-const PLUGIN_RELEASE_DATE = '2026-12-06';
+const PLUGIN_VERSION = 'v2.0.10.1'; // v2.0.10.1: тап через перехват play, указатель потока на станцию
+const PLUGIN_RELEASE_DATE = '2026-12-07';
 // ---------- i18n (v2.0): русский и английский ----------
 // Словарь — в lang-en.js; переводятся только точные совпадения строк,
 // имена станций и категории пользователя не затрагиваются.
@@ -223,6 +225,8 @@ RadioForMe.prototype.onStart = function () {
 	this.commandRouter.volumioAddToBrowseSources(this.defineBrowseSources());
 	// v1.7.2: наблюдение за плеером (штрафы станциям) и окно простоя
 	this.initPlayWatch();
+	// v2.0.10.1: перехват воспроизведения — распознавание тапа по станции
+	this.installPlayInterceptor();
 	this.scheduleIdleCheck();
 	return this.migrateSeed();
 };
@@ -1525,7 +1529,6 @@ const CHK_DEFAULTS = {
 const CHK_FAIL_WAIT = 12000;
 
 // v2.0.10: окно повторного тапа (останов → снова та же станция), мс
-const TAP_SWITCH_WINDOW = 10000;
 
 // Свежие настройки автопроверки: config.json поверх значений по умолчанию.
 // Кэш на 5 секунд: readCheckCfg вызывается на каждом pushState
@@ -1861,8 +1864,6 @@ RadioForMe.prototype.onPlayerState = function (state) {
 	self._lastPushTs = Date.now();
 	self._lastStatus = status;
 	self._lastStateUri = uri;
-	// v2.0.10: запоминаем, что остановилось — по этому распознаётся повторный тап
-	if (status === 'stop' && uri) self._lastStopped = { uri: uri, ts: Date.now() };
 
 	const cfg = self.readCheckCfg();
 	if (!cfg.chk_enabled) return;
@@ -1894,15 +1895,6 @@ RadioForMe.prototype.onPlayerState = function (state) {
 		}
 		self._networkMode = false;
 		if (uri) {
-			// v2.0.10: повторный тап — останов и снова та же станция в пределах
-			// окна: перебрасываем на следующий поток цепочки (основной → резервы)
-			const ls = self._lastStopped;
-			if (ls && ls.uri === uri) {
-				self._lastStopped = null;
-				if (!self._tapBusy && Date.now() - ls.ts <= TAP_SWITCH_WINDOW) {
-					self.tapSwitchBackup(uri);
-				}
-			}
 			self._lastPlayed = { uri: uri, ts: Date.now() };
 			self.onPlaySuccess(uri);
 		}
@@ -1949,34 +1941,88 @@ RadioForMe.prototype.onPlaySuccess = function (uri) {
 	});
 };
 
-// v2.0.10: повторный тап по играющей станции — переброс на следующий поток
-// цепочки (основной → резервы, по кругу). Сессионное переключение: адрес в
-// нативном списке «Мои веб-радио» не переписывается — привязки категорий и
-// логотипов считаются от первичного адреса. У станций без резервов тап
-// остаётся без действий (только запись в журнал)
-RadioForMe.prototype.tapSwitchBackup = function (uri) {
+// v2.0.10.1: тап-переключение по перехвату воспроизведения.
+// Каждый тап по PLAY (и по любому пункту наших списков) проходит через
+// commandRouter.play — обёртка видит адрес и решает:
+//   • тап по УЖЕ играющей станции — сдвиг указателя потока по кругу
+//     (основной → резерв 1 → … → снова основной), тост и запись в журнал;
+//   • тап по станции, когда играет другая или тишина — играет последний
+//     выбранный поток этой станции (сессионная память указателей);
+//   • станций без резервов тап не касается (цифра остаётся «1»).
+// Перехват прозрачен: всё, что не распознано как тап-переключение, идёт в
+// штатный вызов без изменений; любая ошибка в логике — штатное поведение
+RadioForMe.prototype.installPlayInterceptor = function () {
 	const self = this;
-	self._tapBusy = true;
-	setTimeout(function () { self._tapBusy = false; }, 5000);
+	const cr = this.commandRouter;
 	try {
-		const rec = findRecordByUri(uri);
-		if (!rec) { self.logger.info('[radio-for-me] тап-переключение: запись не найдена ' + uri); return; }
-		const chain = [String(rec.uri).trim()];
-		if (Array.isArray(rec.alternates)) {
-			for (const a of rec.alternates) {
-				const t = String(a).trim();
-				if (t && chain.indexOf(t) === -1) chain.push(t);
-			}
+		if (!cr || cr.__rfmTapPatched) return;
+		cr.__rfmTapPatched = true;
+		const origPlay = cr.play;
+		cr.play = function (data) {
+			let d = data;
+			try { d = self.tapFilterPlay(data); } catch (e) { d = data; }
+			if (d && d.__rfmSkip) return libQ.resolve(); // своя подача уже сделана
+			return origPlay.call(cr, (d === undefined ? data : d));
+		};
+		self.logger.info('[radio-for-me] play-перехват установлен: тап-переключение активно');
+	} catch (e) {
+		self.logger.error('[radio-for-me] installPlayInterceptor: ' + e.message);
+	}
+};
+
+// Указатель потока станции (сессионный): основной адрес → текущий адрес
+RadioForMe.prototype.tapPointer = function (primaryUri) {
+	this._tapPointers = this._tapPointers || {};
+	return this._tapPointers[String(primaryUri).trim()];
+};
+
+// Цепочка потоков записи: основной + резервы (без повторов)
+RadioForMe.prototype.tapChain = function (rec) {
+	const chain = [String(rec.uri).trim()];
+	if (Array.isArray(rec.alternates)) {
+		for (const a of rec.alternates) {
+			const t = String(a).trim();
+			if (t && chain.indexOf(t) === -1) chain.push(t);
 		}
+	}
+	return chain;
+};
+
+// Фильтр воспроизведения: решает, что играть вместо запрошенного адреса
+RadioForMe.prototype.tapFilterPlay = function (data) {
+	const self = this;
+	if (!data || typeof data !== 'object') return data;
+	if (self._switchBusy) return data; // своя собственная подача — без логики
+	const uri = String(data.uri || '').trim();
+	if (!uri) return data;
+	const service = String(data.service || '');
+	if (service && service !== 'webradio') return data;
+
+	const rec = findRecordByUri(uri);
+	if (!rec) return data; // не наша станция — пропускаем как есть
+	const chain = self.tapChain(rec);
+	const primary = String(rec.uri).trim();
+	const playingUri = String(self._lastStateUri || '').trim();
+	const playing = (self._lastStatus === 'play' && playingUri);
+	const recOfPlaying = playing ? (findRecordByUri(playingUri) || null) : null;
+	const sameStation = playing && (playingUri === uri || (recOfPlaying && recOfPlaying === rec));
+	const cur = self.tapPointer(primary) || primary;
+
+	if (sameStation) {
+		// Повторный тап по играющей станции: следующий поток цепочки
 		if (chain.length < 2) {
-			self.logger.info('[radio-for-me] тап-переключение: резервов нет — ' + (rec.name || uri));
-			return;
+			self.logger.info('[radio-for-me] тап: резервов нет — ' + (rec.name || uri));
+			return data;
 		}
-		const cur = String(uri).trim();
+		if (self._tapBusy) return data;
+		self._tapBusy = true;
+		setTimeout(function () { self._tapBusy = false; }, 5000);
 		let idx = chain.indexOf(cur);
 		if (idx === -1) idx = 0;
 		const next = (idx + 1) % chain.length;
 		const target = chain[next];
+		self._tapPointers = self._tapPointers || {};
+		self._tapPointers[primary] = target;
 		const label = rec.name || uri;
 		const isBack = next === 0;
 		self.playUriWithRetry(target, label, function (ok) {
@@ -1987,9 +2033,17 @@ RadioForMe.prototype.tapSwitchBackup = function (uri) {
 				self.logger.warn('[radio-for-me] тап-переключение не подтвердилось: ' + target);
 			}
 		});
-	} catch (e) {
-		self.logger.error('[radio-for-me] tapSwitchBackup: ' + e.message);
+		return { __rfmSkip: true };
 	}
+
+	// Неиграющая станция (или играющая другая): подставляем последний выбор
+	self._tapPointers = self._tapPointers || {};
+	if (cur !== uri) {
+		data = Object.assign({}, data, { uri: cur });
+		self.logger.info('[radio-for-me] тап: играем последний выбор — ' + (rec.name || uri) + ' → ' + cur);
+	}
+	self._tapPointers[primary] = cur;
+	return data;
 };
 
 // v2.0.10: подача воспроизведения на заданный адрес с контролем по pushState:
@@ -1998,9 +2052,11 @@ RadioForMe.prototype.playUriWithRetry = function (uri, label, cb) {
 	const self = this;
 	let done = false;
 	let i = 0;
+	self._switchBusy = true; // пока идёт переключение — обёртка тапа пропускает всё как есть
 	const finish = function (ok) {
 		if (done) return;
 		done = true;
+		self._switchBusy = false;
 		cb(ok);
 	};
 	const attempt = function () {
