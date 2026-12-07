@@ -81,6 +81,12 @@
 // его вызывает. Обёртка ставится и на экземпляр, и на прототип класса (класс
 // ищется в require.cache), имена кандидатов — по подстрокам play/replace без
 // учёта регистра; diag печатает конструктор объекта и найденные методы
+// v2.0.16: вход перехвата логируется безусловно (строка play-вход раньше
+// стояла ПОСЛЕ фильтра http — тихий пропуск выглядел как отсутствие вызова).
+// Добавлена сеть на методы очереди (addQueueItems / pushQueueItems /
+// clearAddPlayItems): ядро зовёт их внутри replaceAndPlay по живой ссылке
+// this.*, и они всегда проходят через обёртку, даже если сам replaceAndPlay
+// вызван по заранее захваченной (bound) ссылке мимо прототипа
 
 'use strict';
 
@@ -96,7 +102,7 @@ const IMAGES_DIR = path.join(__dirname, 'images');
 const LOGO_EXTS = ['png', 'ico', 'svg', 'jpg', 'gif'];
 
 // v1.7.0: версия и дата релиза — показываются в секции «О плагине»
-const PLUGIN_VERSION = 'v2.0.15'; // v2.0.15: перехват на прототипе класса commandRouter + диагностика установки
+const PLUGIN_VERSION = 'v2.0.16'; // v2.0.16: безусловный лог входа перехвата + сеть на методы очереди
 const PLUGIN_RELEASE_DATE = '2026-12-07';
 // ---------- i18n (v2.0): русский и английский ----------
 // Словарь — в lang-en.js; переводятся только точные совпадения строк,
@@ -1980,7 +1986,12 @@ RadioForMe.prototype.installPlayInterceptor = function () {
 		// класс дополнительно достаётся из require.cache. Диагностика (diag)
 		// печатает всё, что доступно, — тихих путей больше нет
 		const proto = Object.getPrototypeOf(cr) || {};
-		const isReplaceName = function (n) { return /replace/i.test(n) && /play/i.test(n); };
+		const isReplaceName = function (n) {
+			if (/replace/i.test(n) && /play/i.test(n)) return true;
+			// v2.0.16: методы построения очереди — точка подмены адреса до
+			// того, как uri уйдёт в MPD (потом менять поздно)
+			return n === 'addQueueItems' || n === 'pushQueueItems' || n === 'clearAddPlayItems';
+		};
 		const isPlayName = function (n) { return n === 'play' || n === 'playerPlay' || n === 'volumioPlay'; };
 		const names = [];
 		const scan = function (obj) {
@@ -1991,6 +2002,12 @@ RadioForMe.prototype.installPlayInterceptor = function () {
 			} catch (e) {}
 		};
 		scan(cr); scan(proto);
+		// v2.0.16: очередь — тоже цель перехвата: внутренние вызовы ядра
+		// (this.addQueueItems / playQueue.addQueueItems) идут динамически
+		try {
+			const pq = cr.stateMachine && cr.stateMachine.playQueue;
+			if (pq) { scan(Object.getPrototypeOf(pq) || {}); self._rfmPQ = pq; }
+		} catch (e) {}
 		// класс commandRouter — по require.cache: экземпляр у ядра может быть
 		// другим, а прототип у класса общий
 		let crClass = null;
@@ -2066,6 +2083,15 @@ RadioForMe.prototype.installPlayInterceptor = function () {
 			if (Object.prototype.hasOwnProperty.call(cr, name)) return wrapOn(cr, name, 'own', isReplace);
 			if (Object.prototype.hasOwnProperty.call(proto, name)) return wrapOn(proto, name, 'proto', isReplace);
 			if (crClass && Object.prototype.hasOwnProperty.call(crClass.prototype, name)) return wrapOn(crClass.prototype, name, 'class', isReplace);
+			// v2.0.16: нижний уровень — очередь воспроизведения
+			try {
+				const pq = self._rfmPQ || (cr.stateMachine && cr.stateMachine.playQueue);
+				if (pq) {
+					if (Object.prototype.hasOwnProperty.call(pq, name)) return wrapOn(pq, name, 'queue', isReplace);
+					const pqp = Object.getPrototypeOf(pq) || {};
+					if (Object.prototype.hasOwnProperty.call(pqp, name)) return wrapOn(pqp, name, 'queueProto', isReplace);
+				}
+			} catch (e) {}
 			return false;
 		};
 		const tick = function () {
@@ -2114,6 +2140,9 @@ RadioForMe.prototype.tapChain = function (rec) {
 // Фильтр воспроизведения: решает, что играть вместо запрошенного адреса
 RadioForMe.prototype.tapFilterPlay = function (data) {
 	const self = this;
+	// v2.0.16: вход логируется всегда — volumioPlay вызывается индексом (числом)
+	self.logger.info('[radio-for-me] play-вход(play): тип=' + typeof data +
+		(data && typeof data === 'object' ? ' uri=' + String(data.uri || '').slice(0, 120) : ''));
 	if (!data || typeof data !== 'object') return data;
 	if (self._switchBusy) return data; // своя собственная подача — без логики
 	const uri = String(data.uri || '').trim();
@@ -2190,12 +2219,15 @@ RadioForMe.prototype.tapFilterReplaceItems = function (data) {
 	const items = [];
 	if (Array.isArray(data)) { for (const it of data) if (it && typeof it === 'object') items.push(it); }
 	else if (Array.isArray(data.list)) { for (const it of data.list) if (it && typeof it === 'object') items.push(it); }
+	else if (Array.isArray(data.items)) { for (const it of data.items) if (it && typeof it === 'object') items.push(it); }
 	else if (typeof data === 'object') items.push(data);
 	if (!items.length) return;
 	for (const it of items) {
 		const uri = String(it.uri || '').trim();
+		// v2.0.16: вход логируется всегда — раньше строка стояла после фильтра
+		// http, и тихий пропуск выглядел как «обёртку не вызвали»
+		self.logger.info('[radio-for-me] play-вход(items): service=' + String(it.service || '') + ' uri=' + (uri ? uri.slice(0, 120) : '<пусто>'));
 		if (!uri || uri.indexOf('http') !== 0) continue;
-		self.logger.info('[radio-for-me] play-вход(replaceAndPlay): uri=' + uri.slice(0, 120));
 		const rec = findRecordByUri(uri);
 		if (!rec) continue;
 		const chain = self.tapChain(rec);
