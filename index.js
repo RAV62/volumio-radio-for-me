@@ -100,6 +100,13 @@
 // ядро зовёт stateMachine напрямую. Обёртка ставится прямо на экземпляр
 // stateMachine: addQueueItems — тап-логика, clearAddPlayItems — наблюдение;
 // если stateMachine в момент загрузки ещё не создан — попытки каждые 500 мс
+// v2.0.19: цикл тапа замирал на резерве — после переключения следующий
+// тап повторял последний выбор вместо следующего потока. Причина: sameStation
+// сравнивал записи по ссылке, а findRecordByUri каждый раз парсит файл и
+// возвращает НОВЫЙ объект — сравнение ссылок всегда ложно (на основном
+// потоке спасало прямое сравнение адресов, на резерве его нет). Теперь
+// записи сравниваются по первичному адресу; в ветке «не та станция» —
+// диагностика: статус и uri играющего
 
 'use strict';
 
@@ -115,7 +122,7 @@ const IMAGES_DIR = path.join(__dirname, 'images');
 const LOGO_EXTS = ['png', 'ico', 'svg', 'jpg', 'gif'];
 
 // v1.7.0: версия и дата релиза — показываются в секции «О плагине»
-const PLUGIN_VERSION = 'v2.0.18'; // v2.0.18: перехват на CoreStateMachine.addQueueItems — там реальный uri тапа
+const PLUGIN_VERSION = 'v2.0.19'; // v2.0.19: записи сравниваются по первичному адресу — цикл тапа не замирает на резерве
 const PLUGIN_RELEASE_DATE = '2026-12-07';
 // ---------- i18n (v2.0): русский и английский ----------
 // Словарь — в lang-en.js; переводятся только точные совпадения строк,
@@ -2226,7 +2233,10 @@ RadioForMe.prototype.tapFilterPlay = function (data) {
 	const playingUri = String(self._lastStateUri || '').trim();
 	const playing = (self._lastStatus === 'play' && playingUri);
 	const recOfPlaying = playing ? (findRecordByUri(playingUri) || null) : null;
-	const sameStation = playing && (playingUri === uri || (recOfPlaying && recOfPlaying === rec));
+	// v2.0.19: записи сравниваем по первичному адресу — findRecordByUri каждый
+// раз парсит файл и возвращает новый объект, сравнение ссылок всегда ложно
+		const sameStation = playing && (playingUri === uri ||
+			(recOfPlaying && String(recOfPlaying.uri || '').trim() === primary));
 	const cur = self.tapPointer(primary) || primary;
 
 	if (sameStation) {
@@ -2316,7 +2326,10 @@ RadioForMe.prototype.tapFilterReplaceItems = function (data, name) {
 		const playingUri = String(self._lastStateUri || '').trim();
 		const playing = (self._lastStatus === 'play' && playingUri);
 		const recOfPlaying = playing ? (findRecordByUri(playingUri) || null) : null;
-		const sameStation = playing && (playingUri === uri || (recOfPlaying && recOfPlaying === rec));
+		// v2.0.19: записи сравниваем по первичному адресу — findRecordByUri каждый
+// раз парсит файл и возвращает новый объект, сравнение ссылок всегда ложно
+		const sameStation = playing && (playingUri === uri ||
+			(recOfPlaying && String(recOfPlaying.uri || '').trim() === primary));
 		const cur = self.tapPointer(primary) || primary;
 		self._tapPointers = self._tapPointers || {};
 		if (sameStation) {
@@ -2339,6 +2352,8 @@ RadioForMe.prototype.tapFilterReplaceItems = function (data, name) {
 			self.toast('success', (isBack ? 'Возврат на основной поток: ' : 'Переключено на резерв: ') + target);
 		} else {
 			// Неиграющая станция: играет последний выбранный поток (сессия)
+			// v2.0.19: диагностика — почему ветка сработала (статус/uri играющего)
+			self.logger.info('[radio-for-me] тап: не та станция — статус=' + self._lastStatus + ' играет=' + (playingUri || '<пусто>'));
 			if (cur !== uri) {
 				it.uri = cur;
 				self.logger.info('[radio-for-me] тап: играем последний выбор — ' + (rec.name || uri) + ' → ' + cur);
