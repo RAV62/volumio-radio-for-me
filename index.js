@@ -119,6 +119,11 @@
 // адреса держатся в сессионном наборе и повторно не пробуются; мертва вся
 // цепочка — учёт неудачи штатным механизмом (окно повтора, штраф, ИЗОЛЯТОР).
 // Во время прогона автопроверки сторож не работает — у прогона своя проверка
+// v2.0.22: повторные тапы по мёртвому потоку сбрасывали окно сторожа
+// (каждый тап заново ставил 10-секундное ожидание — автопереход откладывался,
+// пока пользователь продолжает тапать). Повторная попытка ТОГО ЖЕ адреса
+// окно не сбрасывает. Тап обходит погибшие адреса: и в ветке «последний
+// выбор», и в цикле перебора резервов; живых нет — играем запрошенное как есть
 
 'use strict';
 
@@ -134,7 +139,7 @@ const IMAGES_DIR = path.join(__dirname, 'images');
 const LOGO_EXTS = ['png', 'ico', 'svg', 'jpg', 'gif'];
 
 // v1.7.0: версия и дата релиза — показываются в секции «О плагине»
-const PLUGIN_VERSION = 'v2.0.21'; // v2.0.21: замок тапа 400 мс; сторож мёртвого потока — авто-переход на следующий поток цепочки
+const PLUGIN_VERSION = 'v2.0.22'; // v2.0.22: тапы не сбрасывают окно сторожа; тап обходит погибшие адреса цепочки
 const PLUGIN_RELEASE_DATE = '2026-12-07';
 // ---------- i18n (v2.0): русский и английский ----------
 // Словарь — в lang-en.js; переводятся только точные совпадения строк,
@@ -2222,6 +2227,9 @@ RadioForMe.prototype.markPlayAttempt = function (uri) {
 	if (!u || u.indexOf('http') !== 0) return;
 	if (self._checkRunning) return; // у прогона автопроверки своя проверка живости
 	if (self._deadBusy) return; // авто-переход уже в деле
+	// v2.0.22: повторная попытка того же адреса не сбрасывает окно ожидания —
+	// иначе частые тапы по мёртвому потоку бесконечно откладывали автопереход
+	if (self._playAttempt && self._playAttempt.uri === u) return;
 	self._playAttempt = { uri: u, ts: Date.now() };
 	if (self._deadTimer) { try { clearTimeout(self._deadTimer); } catch (e) {} }
 	self._deadTimer = setTimeout(function () {
@@ -2341,7 +2349,18 @@ RadioForMe.prototype.tapFilterPlay = function (data) {
 		setTimeout(function () { self._tapBusy = false; }, 400);
 		let idx = chain.indexOf(cur);
 		if (idx === -1) idx = 0;
-		const next = (idx + 1) % chain.length;
+		// v2.0.22: в цикле перебора пропускаем погибшие адреса
+		const deadMap = (self._deadStreams && self._deadStreams[primary]) || null;
+		let next = -1;
+		for (let k = 1; k < chain.length; k++) {
+			const ni = (idx + k) % chain.length;
+			if (deadMap && deadMap[String(chain[ni]).trim()]) continue;
+			next = ni; break;
+		}
+		if (next === -1) {
+			self.logger.info('[radio-for-me] тап: живых резервов нет — остаюсь на текущем потоке');
+			return data;
+		}
 		const target = chain[next];
 		self._tapPointers = self._tapPointers || {};
 		self._tapPointers[primary] = target;
@@ -2359,12 +2378,28 @@ RadioForMe.prototype.tapFilterPlay = function (data) {
 	}
 
 	// Неиграющая станция (или играющая другая): подставляем последний выбор
+	// v2.0.22: если последний выбор погиб (сторож объявил), идём к следующему живому
 	self._tapPointers = self._tapPointers || {};
-	if (cur !== uri) {
-		data = Object.assign({}, data, { uri: cur });
-		self.logger.info('[radio-for-me] тап: играем последний выбор — ' + (rec.name || uri) + ' → ' + cur);
+	const deadMapLc = (self._deadStreams && self._deadStreams[primary]) || null;
+	let target = cur;
+	let allDead = false;
+	if (deadMapLc && deadMapLc[String(cur).trim()]) {
+		allDead = true;
+		const idxLc = Math.max(0, chain.indexOf(String(cur).trim()));
+		for (let k = 1; k <= chain.length; k++) {
+			const cand = chain[(idxLc + k) % chain.length];
+			if (!deadMapLc[String(cand).trim()]) { target = cand; allDead = false; break; }
+		}
+		if (allDead) self.logger.info('[radio-for-me] тап: вся цепочка станции не отвечает — играю запрошенное как есть');
+		else self.logger.info('[radio-for-me] тап: последний выбор не отвечает — перехожу на ' + target);
 	}
-	self._tapPointers[primary] = cur;
+	if (!allDead) {
+		self._tapPointers[primary] = target;
+		if (target !== uri) {
+			data = Object.assign({}, data, { uri: target });
+			self.logger.info('[radio-for-me] тап: играем последний выбор — ' + (rec.name || uri) + ' → ' + target);
+		}
+	}
 	return data;
 };
 
@@ -2436,7 +2471,18 @@ RadioForMe.prototype.tapFilterReplaceItems = function (data, name) {
 			setTimeout(function () { self._tapBusy = false; }, 400);
 			let idx = chain.indexOf(cur);
 			if (idx === -1) idx = 0;
-			const next = (idx + 1) % chain.length;
+			// v2.0.22: в цикле перебора пропускаем погибшие адреса
+			const deadMap = (self._deadStreams && self._deadStreams[primary]) || null;
+			let next = -1;
+			for (let k = 1; k < chain.length; k++) {
+				const ni = (idx + k) % chain.length;
+				if (deadMap && deadMap[String(chain[ni]).trim()]) continue;
+				next = ni; break;
+			}
+			if (next === -1) {
+				self.logger.info('[radio-for-me] тап: живых резервов нет — остаюсь на текущем потоке');
+				continue;
+			}
 			const target = chain[next];
 			self._tapPointers[primary] = target;
 			it.uri = target;
@@ -2448,11 +2494,27 @@ RadioForMe.prototype.tapFilterReplaceItems = function (data, name) {
 			// Неиграющая станция: играет последний выбранный поток (сессия)
 			// v2.0.19: диагностика — почему ветка сработала (статус/uri играющего)
 			self.logger.info('[radio-for-me] тап: не та станция — статус=' + self._lastStatus + ' играет=' + (playingUri || '<пусто>'));
-			if (cur !== uri) {
-				it.uri = cur;
-				self.logger.info('[radio-for-me] тап: играем последний выбор — ' + (rec.name || uri) + ' → ' + cur);
+			// v2.0.22: если последний выбор погиб (сторож объявил), идём к следующему живому
+			const deadMapLc = (self._deadStreams && self._deadStreams[primary]) || null;
+			let target = cur;
+			let allDead = false;
+			if (deadMapLc && deadMapLc[String(cur).trim()]) {
+				allDead = true;
+				const idxLc = Math.max(0, chain.indexOf(String(cur).trim()));
+				for (let k = 1; k <= chain.length; k++) {
+					const cand = chain[(idxLc + k) % chain.length];
+					if (!deadMapLc[String(cand).trim()]) { target = cand; allDead = false; break; }
+				}
+				if (allDead) self.logger.info('[radio-for-me] тап: вся цепочка станции не отвечает — играю запрошенное как есть');
+				else self.logger.info('[radio-for-me] тап: последний выбор не отвечает — перехожу на ' + target);
 			}
-			self._tapPointers[primary] = cur;
+			if (!allDead) {
+				self._tapPointers[primary] = target;
+				if (target !== uri) {
+					it.uri = target;
+					self.logger.info('[radio-for-me] тап: играем последний выбор — ' + (rec.name || uri) + ' → ' + target);
+				}
+			}
 		}
 		self.markPlayAttempt(String(it.uri || '').trim());
 	}
