@@ -159,6 +159,13 @@
 // литералами не оборачивалось в tStr, хотя записи в R_EN_PREFIX есть) и пять
 // одиночных (метки не найдены, возврат из ИЗОЛЯТОРА, три тоста настроек
 // автопроверки). Все обёрнуты в tStr, словарь пополнен пятью записями
+// v2.0.29: ложноположительное подтверждение перехода: playUriWithRetry
+// объявлял «подтверждён» по совпадению uri в состоянии плеера, а MPD при
+// этом не подключался — миг play при буферизации, затем stop (журнал:
+// «переход подтверждён → ic4», следом тап видит stop — звука нет, нужен
+// был ручной тап). Подтверждение — устойчивый звук: uri совпал И статус
+// play, перепроверка через 2,5 секунды; не подтвердилось — повторная
+// подача тем же путём (эквивалент тапа), затем похороны continueAfterBurial
 'use strict';
 
 const fs = require('fs');
@@ -173,7 +180,7 @@ const IMAGES_DIR = path.join(__dirname, 'images');
 const LOGO_EXTS = ['png', 'ico', 'svg', 'jpg', 'gif'];
 
 // v1.7.0: версия и дата релиза — показываются в секции «О плагине»
-const PLUGIN_VERSION = 'v2.0.28'; // v2.0.28: перевод тостов, ускользавших от словаря (7 мест)
+const PLUGIN_VERSION = 'v2.0.29'; // v2.0.29: подтверждение перехода — устойчивый звук (uri + play с перепроверкой)
 const PLUGIN_RELEASE_DATE = '2026-12-07';
 // ---------- i18n (v2.0): русский и английский ----------
 // Словарь — в lang-en.js; переводятся только точные совпадения строк,
@@ -2712,6 +2719,7 @@ RadioForMe.prototype.tapFilterReplaceItems = function (data, name) {
 
 // v2.0.10: подача воспроизведения на заданный адрес с контролем по pushState:
 // если за 3,5 секунды адрес не сменился — повторная подача другим путём (socket)
+// v2.0.29: подтверждение — устойчивый звук: uri совпал И статус play, перепроверка 2,5 с
 RadioForMe.prototype.playUriWithRetry = function (uri, label, cb) {
 	const self = this;
 	let done = false;
@@ -2742,7 +2750,25 @@ RadioForMe.prototype.playUriWithRetry = function (uri, label, cb) {
 		}
 		setTimeout(function () {
 			if (done) return;
-			if (self._lastStateUri === uri) { finish(true); return; }
+						// v2.0.29: подтверждение — только устойчивый звук. Раньше хватало совпадения
+			// uri в состоянии: MPD ставит uri в очередь, но не подключается (миг play
+			// при буферизации, потом stop) — «переход подтверждён», а звука нет.
+			// Теперь: uri совпал И статус play — перепроверка через 2,5 секунды;
+			// не подтвердилось — повторная подача (эквивалент тапа), затем похороны
+			self.freshPlaying(function (st, nowUri) {
+				if (nowUri === uri && st === 'play') {
+					setTimeout(function () {
+						if (done) return;
+						self.freshPlaying(function (st2, nowUri2) {
+							if (nowUri2 === uri && st2 === 'play') finish(true);
+							else finish(false);
+						});
+					}, 2500);
+					return;
+				}
+				if (at < 1) attempt();
+				else finish(false);
+			});
 			if (at < 1) attempt();
 			else finish(false);
 		}, 3500);
