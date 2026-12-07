@@ -140,6 +140,11 @@
 // подряд при живой станции). Намеренная смена потока снимает окно попытки
 // (cancelPlayAttempt в шести точках тап-логики); попытка той же станции
 // в состоянии stop остаётся под наблюдением
+// v2.0.26: «переход не подтвердился» не хоронил адрес — исход решала
+// гонка с тапами (окно попытки могло быть отменено сменой потока).
+// Провал подтверждения идёт по общему пути погибшего потока:
+// continueAfterBurial — похороны, следующий живой, при пустом выборе
+// вердикт «вся цепочка» и уход на другую станцию
 // v2.0.25: ложный уход на другую станцию при играющей станции: статус
 // плеера мигает при переключениях (буферизация MPD — в живом журнале видны
 // связки play/stop/play в одну секунду), а окна остаются от заброшенных
@@ -161,7 +166,7 @@ const IMAGES_DIR = path.join(__dirname, 'images');
 const LOGO_EXTS = ['png', 'ico', 'svg', 'jpg', 'gif'];
 
 // v1.7.0: версия и дата релиза — показываются в секции «О плагине»
-const PLUGIN_VERSION = 'v2.0.25'; // v2.0.25: вердикт о мёртвой цепочке — только по свежему состоянию с перепроверкой
+const PLUGIN_VERSION = 'v2.0.26'; // v2.0.25: вердикт о мёртвой цепочке — только по свежему состоянию с перепроверкой
 const PLUGIN_RELEASE_DATE = '2026-12-07';
 // ---------- i18n (v2.0): русский и английский ----------
 // Словарь — в lang-en.js; переводятся только точные совпадения строк,
@@ -2397,7 +2402,11 @@ RadioForMe.prototype.checkDeadStream = function (attemptUri) {
 	self.playUriWithRetry(target, rec.name || target, function (ok) {
 		self._deadBusy = false;
 		if (ok) self.logger.info('[radio-for-me] сторож потока: переход подтверждён → ' + target);
-		else self.logger.warn('[radio-for-me] сторож потока: переход не подтвердился — ' + target);
+		else {
+			self.logger.warn('[radio-for-me] сторож потока: переход не подтвердился — ' + target);
+			// v2.0.26: провал подтверждения = погибший поток — общий путь
+			self.continueAfterBurial(primary, rec, chain, target);
+		}
 	});
 };
 
@@ -2405,6 +2414,44 @@ RadioForMe.prototype.checkDeadStream = function (attemptUri) {
 // станция той же категории (нет живых в категории — из любых, кроме ИЗОЛЯТОРА).
 // Защита от «всё мертво»: пять уходов подряд без подтверждённого звука — стоп
 // с тостом про интернет; успешный звук счётчик сбрасывает
+
+// v2.0.26: общий путь после похорон потока — следующий живой или вердикт
+// «вся цепочка» (со свежей перепроверкой v2.0.25). Зовётся и из ветки
+// «не отвечает», и из провала подтверждения перехода; рекурсия сходится:
+// каждый провал хоронит свой адрес, живых нет — confirmChainDead
+RadioForMe.prototype.continueAfterBurial = function (primary, rec, chain, attemptUri) {
+	const self = this;
+	if (self._checkRunning || self._deadBusy) return;
+	self._deadStreams = self._deadStreams || {};
+	const deadSet = self._deadStreams[primary] = self._deadStreams[primary] || {};
+	deadSet[String(attemptUri).trim()] = true;
+	const startIdx = Math.max(0, chain.indexOf(String(attemptUri).trim()));
+	let target = null;
+	for (let k = 1; k <= chain.length; k++) {
+		const cand = chain[(startIdx + k) % chain.length];
+		if (!deadSet[String(cand).trim()]) { target = cand; break; }
+	}
+	if (!target) {
+		// v2.0.25: вердикт только по свежему состоянию с перепроверкой
+		self.confirmChainDead(primary, rec, chain);
+		return;
+	}
+	self._tapPointers = self._tapPointers || {};
+	self._tapPointers[primary] = target;
+	self._deadBusy = true;
+	self.logger.warn('[radio-for-me] сторож потока: ' + String(attemptUri).slice(0, 90) + ' не отвечает → перехожу на ' + target);
+	self.toast('error', tStr('Поток не отвечает — перехожу на резерв: ') + (rec.name || target));
+	self.markPlayAttempt(target);
+	self.playUriWithRetry(target, rec.name || target, function (ok) {
+		self._deadBusy = false;
+		if (ok) self.logger.info('[radio-for-me] сторож потока: переход подтверждён → ' + target);
+		else {
+			self.logger.warn('[radio-for-me] сторож потока: переход не подтвердился — ' + target);
+			self.continueAfterBurial(primary, rec, chain, target);
+		}
+	});
+};
+
 RadioForMe.prototype.escapeToAnotherStation = function (primary, rec) {
 	const self = this;
 	if (self._checkRunning || self._deadBusy) return;
