@@ -174,6 +174,11 @@
 // интернета, проба адреса мимо MPD); живой по пробе поток не хоронится —
 // повторная подача до двух раз, не стартовал — тост-подсказка без похорон
 // и штрафа
+// v2.0.31: «жив по пробе, но не стартует»: сокет-подача «play» не пробивается
+// в состоянии stop после смерти потока — звук даёт только тап (полный путь
+// ядра: перестройка очереди). Вторая попытка подачи идёт через
+// clearAddPlayItems машины состояний (эквивалент тапа); после честной
+// остановки каскада — минута тишины без новых циклов проб
 'use strict';
 
 const fs = require('fs');
@@ -188,7 +193,7 @@ const IMAGES_DIR = path.join(__dirname, 'images');
 const LOGO_EXTS = ['png', 'ico', 'svg', 'jpg', 'gif'];
 
 // v1.7.0: версия и дата релиза — показываются в секции «О плагине»
-const PLUGIN_VERSION = 'v2.0.30'; // v2.0.30: похороны — только по пробам сети, живой поток не хоронится
+const PLUGIN_VERSION = 'v2.0.31'; // v2.0.31: вторая подача — полный путь тапа через ядро; минута тишины после остановки каскада
 const PLUGIN_RELEASE_DATE = '2026-12-07';
 // ---------- i18n (v2.0): русский и английский ----------
 // Словарь — в lang-en.js; переводятся только точные совпадения строк,
@@ -1756,6 +1761,12 @@ RadioForMe.prototype.replayAliveStream = function (primary, rec, chain, attemptU
 	if (n >= 2) {
 		delete self._replayCount[key];
 		self._deadBusy = false;
+		// v2.0.31: минута тишины после остановки каскада — иначе окно попытки
+		// перезапускает циклы проб и подач каждые ~10 секунд (журнал: остановка,
+		// затем снова «повторная подача (1-я)»); тап при этом ничем не скован
+		self._replayStop = self._replayStop || {};
+		self._replayStop[key] = Date.now();
+		if (self._playAttempts) delete self._playAttempts[key];
 		self.logger.warn('[radio-for-me] сторож потока: ' + key.slice(0, 90) + ' жив по пробе, но не стартует — каскад остановлен без похорон и штрафа');
 		self.toast('error', tStr('Поток не стартовал — тапните по станции ещё раз'));
 		return;
@@ -1781,6 +1792,14 @@ RadioForMe.prototype.replayAliveStream = function (primary, rec, chain, attemptU
 // поднимается только когда все пробы согласились
 RadioForMe.prototype.gateBurial = function (primary, rec, chain, attemptUri) {
 	const self = this;
+	// v2.0.31: сразу после честной остановки каскада (жив по пробе, но не
+	// стартовал) — минута тишины: циклы проб не заводятся, тап остаётся
+	// главным путём запуска
+	const kStop = String(attemptUri || '').trim();
+	if (self._replayStop && self._replayStop[kStop] && Date.now() - self._replayStop[kStop] < 60000) {
+		if (self._playAttempts) delete self._playAttempts[kStop];
+		return;
+	}
 	if (self._checkRunning || self._deadBusy) return;
 	self._deadBusy = true;
 	self.probeInternet(function (net) {
@@ -2778,16 +2797,24 @@ RadioForMe.prototype.playUriWithRetry = function (uri, label, cb) {
 		done = true;
 		self._switchBusy = false;
 		if (ok && self._replayCount) delete self._replayCount[String(uri).trim()];
+		if (ok && self._replayStop) delete self._replayStop[String(uri).trim()];
 		cb(ok);
 	};
 	const attempt = function () {
 		const at = i++;
 		self.markPlayAttempt(uri);
 		try {
-			// v2.0.23: сокет — первый путь подачи (настоящий путь ядра: UI играет
-			// только через него; playerPlay/play на этом ядре отсутствуют — diag
-			// печатает undefined с самой v2.0.15, первая подача падала в catch)
-			if (self._sock) {
+			// v2.0.31: вторая попытка — полный путь тапа через ядро: перестройка
+			// очереди (очистка → добавление → игра). Живой журнал v2.0.30: сокет-
+			// подача «play» стартует звук, только когда плеер уже играет (тап-
+			// переключения на 320 и 256 подтвердились), а в состоянии stop после
+			// смерти потока она не пробивается: проба говорила «жив», две подачи
+			// прошли мимо, звук дал только тап
+			const smQ = (self.commandRouter && self.commandRouter.stateMachine) || null;
+			if (at > 0 && smQ && typeof smQ.clearAddPlayItems === 'function') {
+				self.logger.info('[radio-for-me] подача через ядро (перестройка очереди): ' + String(uri).slice(0, 90));
+				smQ.clearAddPlayItems([{ uri: uri, service: 'webradio', title: label }]);
+			} else if (self._sock) {
 				self._sock.emit('play', { uri: uri, title: label, service: 'webradio' });
 			} else {
 				const d = { uri: uri, service: 'webradio', title: label };
