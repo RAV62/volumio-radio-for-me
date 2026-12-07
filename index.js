@@ -87,6 +87,13 @@
 // clearAddPlayItems): ядро зовёт их внутри replaceAndPlay по живой ссылке
 // this.*, и они всегда проходят через обёртку, даже если сам replaceAndPlay
 // вызван по заранее захваченной (bound) ссылке мимо прототипа
+// v2.0.17: перехват работает — обёртка очереди видит каждый тап (4 пары
+// play-вход на 4 тапа), но в логе uri пустой: первым по цепочке идёт
+// clearAddPlayItems («Preload queue cleared») с пустым объектом — он съедал
+// 250-мс дебаунс, и настоящий addQueueItems молча пропускался. Теперь тап-
+// логика живёт ТОЛЬКО на addQueueItems (там уже готовый uri из решётки),
+// остальные методы очереди — диагностический лог без дебаунса; в лог добавлены
+// имя метода и предпросмотр аргумента при пустом uri
 
 'use strict';
 
@@ -102,7 +109,7 @@ const IMAGES_DIR = path.join(__dirname, 'images');
 const LOGO_EXTS = ['png', 'ico', 'svg', 'jpg', 'gif'];
 
 // v1.7.0: версия и дата релиза — показываются в секции «О плагине»
-const PLUGIN_VERSION = 'v2.0.16'; // v2.0.16: безусловный лог входа перехвата + сеть на методы очереди
+const PLUGIN_VERSION = 'v2.0.17'; // v2.0.17: тап-логика на addQueueItems, остальные методы очереди — наблюдение
 const PLUGIN_RELEASE_DATE = '2026-12-07';
 // ---------- i18n (v2.0): русский и английский ----------
 // Словарь — в lang-en.js; переводятся только точные совпадения строк,
@@ -2060,7 +2067,7 @@ RadioForMe.prototype.installPlayInterceptor = function () {
 					const args = Array.prototype.slice.call(arguments);
 					try {
 						if (isReplace) {
-							self.tapFilterReplaceItems(args[0]);
+							self.tapFilterReplaceItems(args[0], name);
 						} else {
 							const d = self.tapFilterPlay(args[0]);
 							if (d && d.__rfmSkip) return libQ.resolve();
@@ -2209,8 +2216,17 @@ RadioForMe.prototype.tapFilterPlay = function (data) {
 // Для каждой станции из нашего хранилища подменяем адрес той же логикой,
 // что и в tapFilterPlay, и делаем это мутированием — ядро само очистит
 // очередь и сыграет нужный поток (никакой второй подачи)
-RadioForMe.prototype.tapFilterReplaceItems = function (data) {
+RadioForMe.prototype.tapFilterReplaceItems = function (data, name) {
 	const self = this;
+	// v2.0.17: тап-логика живёт только на addQueueItems — в его аргументе
+	// уже готовый uri из решётки (живой журнал: «Adding Item to queue: http://…»).
+	// clearAddPlayItems и pushQueueItems — только наблюдение: их вызовы приходят
+	// с пустым объектом и раньше съедали дебаунс, пропуская настоящий вызов
+	const isQueue = name === 'addQueueItems';
+	if (!isQueue) {
+		self.logger.info('[radio-for-me] play-вход(' + (name || '?') + '): наблюдение — обработка только на addQueueItems');
+		return;
+	}
 	if (!data) return;
 	if (self._switchBusy) return; // автопроверка переключает сама — не мешаем
 	const nowTap = Date.now();
@@ -2226,8 +2242,17 @@ RadioForMe.prototype.tapFilterReplaceItems = function (data) {
 		const uri = String(it.uri || '').trim();
 		// v2.0.16: вход логируется всегда — раньше строка стояла после фильтра
 		// http, и тихий пропуск выглядел как «обёртку не вызвали»
-		self.logger.info('[radio-for-me] play-вход(items): service=' + String(it.service || '') + ' uri=' + (uri ? uri.slice(0, 120) : '<пусто>'));
-		if (!uri || uri.indexOf('http') !== 0) continue;
+		self.logger.info('[radio-for-me] play-вход(addQueueItems): service=' + String(it.service || '') + ' uri=' + (uri ? uri.slice(0, 120) : '<пусто>'));
+		if (!uri) {
+			// v2.0.17: предпросмотр аргумента — если uri снова пуст, увидим
+			// реальную форму данных (ключи и начало JSON) без догадок
+			try {
+				const ks = Object.keys(it).slice(0, 10).join(',');
+				self.logger.info('[radio-for-me] play-вход: пустой uri, ключи=' + (ks || '<нет>') + ' arg=' + JSON.stringify(it).slice(0, 200));
+			} catch (e) {}
+			continue;
+		}
+		if (uri.indexOf('http') !== 0) continue;
 		const rec = findRecordByUri(uri);
 		if (!rec) continue;
 		const chain = self.tapChain(rec);
