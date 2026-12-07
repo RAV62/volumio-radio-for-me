@@ -134,6 +134,18 @@
 // из любых, кроме ИЗОЛЯТОРА); пять уходов подряд без звука — стоп с тостом
 // про интернет. Тосты «Резервов нет» в обеих ветках тапа (раньше — только
 // строка в журнале)
+// v2.0.24: каскад ложных смертей — тап увёл с потока, а окно попытки
+// оставалось заведённым: сторож объявлял покинутый тапом поток мёртвым и
+// переключал дальше (журнал: 128 → 320 → 256 → 8030 объявлены мёртвыми
+// подряд при живой станции). Намеренная смена потока снимает окно попытки
+// (cancelPlayAttempt в шести точках тап-логики); попытка той же станции
+// в состоянии stop остаётся под наблюдением
+// v2.0.25: ложный уход на другую станцию при играющей станции: статус
+// плеера мигает при переключениях (буферизация MPD — в живом журнале видны
+// связки play/stop/play в одну секунду), а окна остаются от заброшенных
+// попыток. Вердикт «вся цепочка не отвечает» принимается только по свежему
+// состоянию (freshPlaying) с перепроверкой через 1,2 секунды; если станция
+// звучит — окна и метки сняты, штрафа и ухода нет
 
 'use strict';
 
@@ -149,7 +161,7 @@ const IMAGES_DIR = path.join(__dirname, 'images');
 const LOGO_EXTS = ['png', 'ico', 'svg', 'jpg', 'gif'];
 
 // v1.7.0: версия и дата релиза — показываются в секции «О плагине»
-const PLUGIN_VERSION = 'v2.0.23'; // v2.0.23: сокет — первый путь подачи; окна попыток по адресам; уход на другую станцию при мёртвой цепочке; тосты «Резервов нет» цепочки
+const PLUGIN_VERSION = 'v2.0.25'; // v2.0.25: вердикт о мёртвой цепочке — только по свежему состоянию с перепроверкой
 const PLUGIN_RELEASE_DATE = '2026-12-07';
 // ---------- i18n (v2.0): русский и английский ----------
 // Словарь — в lang-en.js; переводятся только точные совпадения строк,
@@ -2257,6 +2269,78 @@ RadioForMe.prototype.markPlayAttempt = function (uri) {
 	}, DEAD_STREAM_WAIT);
 };
 
+// v2.0.24: снять окно попытки адреса — намеренная смена потока не должна
+// оставлять висящее ожидание, которое потом объявит покинутый тапом поток
+// мёртвым (каскад ложных смертей из журнала v2.0.23)
+RadioForMe.prototype.cancelPlayAttempt = function (uri) {
+	const u = String(uri || '').trim();
+	if (!u || !this._playAttempts) return;
+	if (this._playAttempts[u]) delete this._playAttempts[u];
+};
+
+// v2.0.25: свежее состояние плеера: кэш сокета, если моложе 15 секунд,
+// иначе прямой запрос к машине состояний — на случай отставания кэша
+RadioForMe.prototype.freshPlaying = function (cb) {
+	const now = Date.now();
+	if (this._lastPushTs && now - this._lastPushTs < 15000) {
+		return cb(String(this._lastStatus || ''), String(this._lastStateUri || '').trim());
+	}
+	try {
+		const st = this.commandRouter.stateMachine.getState();
+		return cb(String((st && st.status) || ''), String((st && st.uri) || '').trim());
+	} catch (e) {
+		return cb('', '');
+	}
+};
+
+// v2.0.25: снять все окна и метки станции — вердикт «вся цепочка не
+// отвечает» оказался ошибочным, станция играет; метки не переживают реальность
+RadioForMe.prototype.cancelStationAttempts = function (primary) {
+	const self = this;
+	const p = String(primary || '').trim();
+	self._playAttempts = self._playAttempts || {};
+	for (const k of Object.keys(self._playAttempts)) {
+		const recK = findRecordByUri(k);
+		if (recK && String(recK.uri || '').trim() === p) delete self._playAttempts[k];
+	}
+	if (self._deadStreams && self._deadStreams[p]) delete self._deadStreams[p];
+};
+
+// v2.0.25: подтверждение вердикта «вся цепочка не отвечает» перед учётом
+// и уходом: статус плеера мигает при переключениях (буферизация MPD — в
+// живом журнале видны связки play/stop/play в одну секунду), а окна могли
+// остаться от заброшенных переключений. Вердикт принимается только по
+// свежему состоянию, перепроверенному через 1,2 секунды; если станция
+// звучит — окна и метки сняты, вердикта, штрафа и ухода нет
+RadioForMe.prototype.confirmChainDead = function (primary, rec, chain) {
+	const self = this;
+	const alive = function (nowUri) {
+		if (nowUri && chain.some(function (c) { return String(c).trim() === nowUri; })) {
+			self.cancelStationAttempts(primary);
+			self.logger.warn('[radio-for-me] сторож потока: станция «' + (rec.name || primary) + '» играет (' + nowUri.slice(0, 90) + ') — вердикт снят, окна и метки очищены');
+		} else {
+			self.logger.warn('[radio-for-me] сторож потока: играет другая станция — вердикт «вся цепочка не отвечает» отменён');
+		}
+	};
+	const verdict = function () {
+		self.logger.warn('[radio-for-me] сторож потока: вся цепочка «' + (rec.name || primary) + '» не отвечает (' + chain.length + ' шт.)');
+		self.toast('error', tStr('Поток не отвечает — резервов больше нет: ') + (rec.name || primary));
+		self.onPlayFail(primary);
+		// v2.0.23: мёртвая цепочка не должна оставлять тишину — уходим на другую станцию
+		self.escapeToAnotherStation(primary, rec);
+	};
+	self.freshPlaying(function (st, nowUri) {
+		if (st === 'play') { alive(nowUri); return; }
+		// перепроверка через 1,2 секунды: статус мог мигнуть на мгновение
+		setTimeout(function () {
+			self.freshPlaying(function (st2, nowUri2) {
+				if (st2 === 'play') { alive(nowUri2); return; }
+				verdict();
+			});
+		}, 1200);
+	});
+};
+
 RadioForMe.prototype.checkDeadStream = function (attemptUri) {
 	const self = this;
 	const au = String(attemptUri || '').trim();
@@ -2300,11 +2384,8 @@ RadioForMe.prototype.checkDeadStream = function (attemptUri) {
 		if (!deadSet[String(cand).trim()]) { target = cand; break; }
 	}
 	if (!target) {
-		self.logger.warn('[radio-for-me] сторож потока: вся цепочка «' + (rec.name || primary) + '» не отвечает (' + chain.length + ' шт.)');
-		self.toast('error', tStr('Поток не отвечает — резервов больше нет: ') + (rec.name || primary));
-		self.onPlayFail(primary);
-		// v2.0.23: мёртвая цепочка не должна оставлять тишину — уходим на другую станцию
-		self.escapeToAnotherStation(primary, rec);
+		// v2.0.25: вердикт только по свежему состоянию с перепроверкой
+		self.confirmChainDead(primary, rec, chain);
 		return;
 	}
 	self._tapPointers = self._tapPointers || {};
@@ -2473,12 +2554,15 @@ RadioForMe.prototype.tapFilterPlay = function (data) {
 		}
 		if (next === -1) {
 			self.logger.info('[radio-for-me] тап: живых резервов нет — остаюсь на текущем потоке');
+			for (const cu of chain) { if (String(cu).trim() !== primary) self.cancelPlayAttempt(cu); }
 			self.toast('info', tStr('Резервов нет — остаюсь на текущем потоке'));
 			return data;
 		}
 		const target = chain[next];
 		self._tapPointers = self._tapPointers || {};
 		self._tapPointers[primary] = target;
+		// v2.0.24: покидаемый поток больше не под наблюдением
+		self.cancelPlayAttempt(cur);
 		const label = rec.name || uri;
 		const isBack = next === 0;
 		self.playUriWithRetry(target, label, function (ok) {
@@ -2492,6 +2576,8 @@ RadioForMe.prototype.tapFilterPlay = function (data) {
 		return { __rfmSkip: true };
 	}
 
+	// v2.0.24: играет чужая станция (пользователь ушёл сам) — её попытка снята
+	if (playing && !sameStation) self.cancelPlayAttempt(playingUri);
 	// Неиграющая станция (или играющая другая): подставляем последний выбор
 	// v2.0.22: если последний выбор погиб (сторож объявил), идём к следующему живому
 	self._tapPointers = self._tapPointers || {};
@@ -2597,11 +2683,14 @@ RadioForMe.prototype.tapFilterReplaceItems = function (data, name) {
 			}
 			if (next === -1) {
 				self.logger.info('[radio-for-me] тап: живых резервов нет — остаюсь на текущем потоке');
+				for (const cu of chain) { if (String(cu).trim() !== primary) self.cancelPlayAttempt(cu); }
 				self.toast('info', tStr('Резервов нет — остаюсь на текущем потоке'));
 				continue;
 			}
 			const target = chain[next];
 			self._tapPointers[primary] = target;
+			// v2.0.24: покидаемый поток больше не под наблюдением
+			self.cancelPlayAttempt(cur);
 			it.uri = target;
 			const label = rec.name || uri;
 			const isBack = next === 0;
@@ -2611,6 +2700,7 @@ RadioForMe.prototype.tapFilterReplaceItems = function (data, name) {
 			// Неиграющая станция: играет последний выбранный поток (сессия)
 			// v2.0.19: диагностика — почему ветка сработала (статус/uri играющего)
 			self.logger.info('[radio-for-me] тап: не та станция — статус=' + self._lastStatus + ' играет=' + (playingUri || '<пусто>'));
+			if (playing) self.cancelPlayAttempt(playingUri);
 			// v2.0.22: если последний выбор погиб (сторож объявил), идём к следующему живому
 			const deadMapLc = (self._deadStreams && self._deadStreams[primary]) || null;
 			let target = cur;
