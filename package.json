@@ -1,12 +1,12 @@
-{
+﻿{
   "name": "radio-for-me",
-  "version": "2.0.31",
-  "description": "Радио для меня / My Radio",
+  "version": "2.0.32",
+  "description": "Р Р°РґРёРѕ РґР»СЏ РјРµРЅСЏ / My Radio",
   "main": "index.js",
   "author": "user",
   "license": "GPL-3.0",
   "volumio_info": {
-    "prettyName": "Мои радио / My Radio",
+    "prettyName": "РњРѕРё СЂР°РґРёРѕ / My Radio",
     "plugin_type": "music_service",
     "icon": "fa-file-import",
     "architectures": [
@@ -18,15 +18,16 @@
     "os": [
       "bookworm"
     ],
-    "details": "Добавляет станции из m3u или JSON в МОИ РАДИО без командной строки / Adds stations from m3u or JSON to MY RADIO without the command line",
-    "changelog": "1.0.0 — первый релиз",
+    "details": "Р”РѕР±Р°РІР»СЏРµС‚ СЃС‚Р°РЅС†РёРё РёР· m3u РёР»Рё JSON РІ РњРћР Р РђР”РРћ Р±РµР· РєРѕРјР°РЅРґРЅРѕР№ СЃС‚СЂРѕРєРё / Adds stations from m3u or JSON to MY RADIO without the command line",
+    "changelog": "1.0.0 вЂ” РїРµСЂРІС‹Р№ СЂРµР»РёР·",
     "manually_installed": true
   },
   "dependencies": {
     "kew": "^0.7.0"
   },
-  "releaseDate": "2026-12-06"
+  "releaseDate": "2026-12-08"
 }
+
 
 
 
