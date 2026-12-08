@@ -162,7 +162,7 @@ const IMAGES_DIR = path.join(__dirname, 'images');
 const LOGO_EXTS = ['png', 'ico', 'svg', 'jpg', 'gif'];
 
 // v1.7.0: версия и дата релиза — показываются в секции «О плагине»
-	const PLUGIN_VERSION = 'v2.0.42'; // v2.0.42: исправление карантина — отметка «ответил» доходит до карантинной сводки // v2.0.41: сборка дополнена секцией «ИЗОЛЯТОР потоков» и обработчиком действий; версия поднята, чтобы малина с частичной v2.0.40 увидела обновление
+	const PLUGIN_VERSION = 'v2.0.43'; // v2.0.43: действие «Сделать первичным» в ИЗОЛЯТОРЕ потоков — выбранный резерв становится первичным адресом станции, привязки категории и логотипа переносятся на новый адрес
 const PLUGIN_RELEASE_DATE = '2026-12-08';
 // ---------- i18n (v2.0): русский и английский ----------
 // Словарь — в lang-en.js; переводятся только точные совпадения строк,
@@ -179,7 +179,7 @@ const R_EN_PREFIX = [['Ошибка: ', 'Error: '], ['Файл не читает
 	['Настройки сохранены. Откройте настройки заново (F5)', 'Settings saved. Reopen the settings page (F5)'],
 	['Ошибка сохранения настроек', 'Failed to save settings'],
 	// v2.0.40: карантин потоков (длинные строки — раньше коротких префиксов)
-	['Обзор карантинных потоков — только чтение, строки обновляются при открытии настроек. «Поток»: выбор потока любой станции (карантинные помечены датой). «Адрес»: пусто — операция по выбранному потоку; вписанный адрес используется в «Заменить адрес» и «Добавить резерв». «Действие»: Оживить — снять карантин; Проверить поток — проба выбранного потока; Заменить адрес — у выбранного резерва; Добавить резерв — к станции выбранного потока (с пробой); Удалить поток — только карантинный. Первичный адрес защищён: не заменяется и не удаляется. После операции откройте настройки заново (F5).', 'Quarantined streams review — read-only; lines refresh when the settings page is reopened. "Stream": pick a stream of any station (quarantined ones show their date). "Address": empty — operate on the selected stream; an entered address is used by "Replace address" and "Add backup". "Action": Revive — clear quarantine; Check stream — probe the selected stream; Replace address — for the selected backup; Add backup — to the station of the selected stream (with a probe); Delete stream — quarantined only. The primary address is protected: it cannot be replaced or deleted. Reopen the settings page (F5) after any operation.'],
+	['Обзор карантинных потоков — только чтение, строки обновляются при открытии настроек. «Поток»: выбор потока любой станции (карантинные помечены датой). «Адрес»: пусто — операция по выбранному потоку; вписанный адрес используется в «Заменить адрес» и «Добавить резерв». «Действие»: Оживить — снять карантин; Проверить поток — проба выбранного потока; Заменить адрес — у выбранного резерва; Добавить резерв — к станции выбранного потока (с пробой); Удалить поток — только карантинный. Сделать первичным — выбранный резерв становится первичным адресом станции: бывший первичный остаётся резервом (карантинные пометки сохраняются), привязки категории и логотипа переносятся на новый адрес. Первичный адрес напрямую не заменяется и не удаляется — сменить его можно только этим действием. Первичный адрес напрямую не заменяется и не удаляется — сменить его можно только этим действием. После операции откройте настройки заново (F5).', 'Quarantined streams review — read-only; lines refresh when the settings page is reopened. "Stream": pick a stream of any station (quarantined ones show their date). "Address": empty — operate on the selected stream; an entered address is used by "Replace address" and "Add backup". "Action": Revive — clear quarantine; Check stream — probe the selected stream; Replace address — for the selected backup; Add backup — to the station of the selected stream (with a probe); Delete stream — quarantined only. Make primary — the selected backup becomes the primary address of the station: the former primary is kept as a backup (quarantine marks are preserved) and category and logo bindings move to the new address. The primary address is not replaced or deleted directly — only the "Make primary" action can change it. Reopen the settings page (F5) after any operation.'],
 	['ИЗОЛЯТОР потоков', 'Stream QUARANTINE'],
 	['Потоков в карантин: ', 'Streams quarantined: '],
 	['Ожило потоков: ', 'Streams revived: '],
@@ -212,7 +212,12 @@ const R_EN_PREFIX = [['Ошибка: ', 'Error: '], ['Файл не читает
 	['Поток удалён: ', 'Stream deleted: '],
 	['Проверка не удалась: ', 'Check failed: '],
 	['Карантин пуст — потоков нет', 'Quarantine is empty — no streams'],
-	['Карантин потоков очищен. Откройте настройки заново (F5)', 'Stream quarantine cleared. Reopen the settings page (F5)']];
+['Карантин потоков очищен. Откройте настройки заново (F5)', 'Stream quarantine cleared. Reopen the settings page (F5)'],
+	// v2.0.43: «Сделать первичным» — резерв становится первичным адресом станции
+	['Сделать первичным', 'Make primary'],
+	['Выбранный поток уже первичный', 'The selected stream is already the primary one'],
+	['Первичный адрес сменён на: ', 'Primary address changed to: '],
+	['. Бывший первичный остался резервом', '. The former primary is kept as a backup']];
 const SUM_RULES = [
 	['простое после загрузки', 'idle after boot'],
 	['тишина после останова', 'silence after stop'],
@@ -973,7 +978,7 @@ RadioForMe.prototype.getUIConfig = function () {
 				element: "section",
 				label: tStr("ИЗОЛЯТОР потоков"),
 				icon: "fa fa-life-ring",
-				description: tStr("Обзор карантинных потоков — только чтение, строки обновляются при открытии настроек. «Поток»: выбор потока любой станции (карантинные помечены датой). «Адрес»: пусто — операция по выбранному потоку; вписанный адрес используется в «Заменить адрес» и «Добавить резерв». «Действие»: Оживить — снять карантин; Проверить поток — проба выбранного потока; Заменить адрес — у выбранного резерва; Добавить резерв — к станции выбранного потока (с пробой); Удалить поток — только карантинный. Первичный адрес защищён: не заменяется и не удаляется. После операции откройте настройки заново (F5)."),
+				description: tStr("Обзор карантинных потоков — только чтение, строки обновляются при открытии настроек. «Поток»: выбор потока любой станции (карантинные помечены датой). «Адрес»: пусто — операция по выбранному потоку; вписанный адрес используется в «Заменить адрес» и «Добавить резерв». «Действие»: Оживить — снять карантин; Проверить поток — проба выбранного потока; Заменить адрес — у выбранного резерва; Добавить резерв — к станции выбранного потока (с пробой); Удалить поток — только карантинный. Сделать первичным — выбранный резерв становится первичным адресом станции: бывший первичный остаётся резервом (карантинные пометки сохраняются), привязки категории и логотипа переносятся на новый адрес. Первичный адрес напрямую не заменяется и не удаляется — сменить его можно только этим действием. Первичный адрес напрямую не заменяется и не удаляется — сменить его можно только этим действием. После операции откройте настройки заново (F5)."),
 				content: [
 					{ id: "qz_overview", type: "text", element: "text", label: tStr("Потоков в карантин: "), description: qzDead + " / " + qzAll },
 					{ id: "qz_stream", type: "select", element: "select", label: tStr("Поток (станция — адрес)"), value: { value: "", label: tStr("— выберите —") }, options: qzOptions },
@@ -983,7 +988,8 @@ RadioForMe.prototype.getUIConfig = function () {
 						{ value: "check", label: tStr("Проверить поток") },
 						{ value: "replace", label: tStr("Заменить адрес") },
 						{ value: "add", label: tStr("Добавить резерв") },
-						{ value: "delete", label: tStr("Удалить поток") }
+						{ value: "delete", label: tStr("Удалить поток") },
+						{ value: "makePrimary", label: tStr("Сделать первичным") }
 					] }
 				],
 				onSave: { type: "controller", endpoint: "music_service/radio-for-me", method: "quarantineAction" },
@@ -3385,6 +3391,77 @@ RadioForMe.prototype.quarantineAction = function (payload) {
 				delete rec.deadStreams[stream];
 				writeDataFile(data);
 				self.toast("success", tStr("Поток удалён: ") + stream);
+			}
+		} else if (action === "makePrimary") {
+			if (isPrimary) {
+				self.toast("info", tStr("Выбранный поток уже первичный"));
+			} else {
+				const idxM = Array.isArray(rec.alternates) ? rec.alternates.indexOf(stream) : -1;
+				if (idxM === -1) {
+					self.toast("error", tStr("Выберите поток"));
+				} else {
+					const oldP = String(rec.uri).trim();
+					// цепочка: выбранный резерв становится первичным, бывший первичный
+					// уходит в конец резервов (карантинные пометки сохраняются — тап
+					// мёртвый адрес обходит, проверка при ожилении оживит автоматически)
+					rec.alternates.splice(idxM, 1);
+					if (oldP && rec.alternates.indexOf(oldP) === -1) rec.alternates.push(oldP);
+					rec.uri = stream;
+					// привязки категории и логотипа переносятся на новый адрес:
+					// ключ encodeId в config.json, карта и логотипы библиотеки,
+					// файл логотипа в images/ и записи нативного списка
+					const encOld = self.encodeId(oldP);
+					const encNew = self.encodeId(stream);
+					try {
+						const f = self.commandRouter.pluginManager.getConfigurationFile(self.context, "config.json");
+						const cfg = JSON.parse(fs.readFileSync(f, "utf8") || "{}");
+						let cfgChanged = false;
+						if (cfg[encOld] !== undefined) { cfg[encNew] = cfg[encOld]; delete cfg[encOld]; cfgChanged = true; }
+						if (cfgChanged) fs.writeFileSync(f, JSON.stringify(cfg, null, 2));
+					} catch (e) {}
+					try {
+						const lab = self.loadData();
+						let labChanged = false;
+						if (lab.map && lab.map[oldP]) { lab.map[stream] = lab.map[oldP]; delete lab.map[oldP]; labChanged = true; }
+						if (lab.logos && typeof lab.logos === "object" && lab.logos[encOld]) {
+							lab.logos[encNew] = lab.logos[encOld];
+							delete lab.logos[encOld];
+							labChanged = true;
+						}
+						const baseOld = "logo_" + crypto.createHash("md5").update(oldP).digest("hex");
+						const baseNew = "logo_" + crypto.createHash("md5").update(stream).digest("hex");
+						for (const ext of LOGO_EXTS) {
+							try {
+								const fo = path.join(IMAGES_DIR, baseOld + "." + ext);
+								const fn = path.join(IMAGES_DIR, baseNew + "." + ext);
+								if (fs.existsSync(fo) && !fs.existsSync(fn)) { fs.renameSync(fo, fn); labChanged = true; }
+							} catch (e) {}
+						}
+						for (const s of lab.stations) {
+							if (s && String(s.uri).trim() === oldP) { s.uri = stream; labChanged = true; }
+						}
+						if (labChanged) fs.writeFileSync(STATIONS_FILE, JSON.stringify(lab, null, 2) + "\n");
+					} catch (e) {}
+					try {
+						const arr = JSON.parse(fs.readFileSync(FAVOURITES_FILE, "utf8"));
+						if (Array.isArray(arr)) {
+							let natTouched = false;
+							for (const e of arr) {
+								if (e && String(e.uri).trim() === oldP) { e.uri = stream; natTouched = true; }
+							}
+							if (natTouched) {
+								fs.writeFileSync(FAVOURITES_FILE + ".bak", JSON.stringify(arr, null, 2) + "\n");
+								const tmp = FAVOURITES_FILE + ".tmp";
+								fs.writeFileSync(tmp, JSON.stringify(arr, null, 2) + "\n");
+								fs.renameSync(tmp, FAVOURITES_FILE);
+								self.saveNativeSnapshot();
+							}
+						}
+					} catch (e) {}
+					writeDataFile(data);
+					self.logger.info("[radio-for-me] сделать первичным: " + oldP + " → " + stream);
+					self.toast("success", tStr("Первичный адрес сменён на: ") + stream + tStr(". Бывший первичный остался резервом"));
+				}
 			}
 		} else {
 			self.toast("info", tStr("Выберите действие"));
