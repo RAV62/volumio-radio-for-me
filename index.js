@@ -5186,3 +5186,44 @@ RadioForMe.prototype.onStop = function () {
 	return __rfmOnStop36.apply(this, arguments);
 };
 }
+// ============================================================
+// v2.0.37: тап всегда идёт по кругу. Набор погибших видит только
+// сторож: на время тапа он прячется, записи под щитом возвращаются
+// в общий набор, тап никаких проверок не делает
+// ============================================================
+if (!RadioForMe.prototype.__rfm37) {
+RadioForMe.prototype.__rfm37 = true;
+
+RadioForMe.prototype.__rfmTapShield = function (fn) {
+	return function () {
+		const self = this;
+		if (!self.__rfmShieldOn) {
+			self.__rfmShieldOn = true;
+			self.__rfmShieldDead = self._deadStreams;
+			self._deadStreams = {};
+		}
+		if (self.__rfmShieldTimer) clearTimeout(self.__rfmShieldTimer);
+		self.__rfmShieldTimer = setTimeout(function () {
+			self.__rfmShieldTimer = null;
+			if (!self.__rfmShieldOn) return;
+			self.__rfmShieldOn = false;
+			const tmp = self._deadStreams || {};
+			self._deadStreams = self.__rfmShieldDead || {};
+			self.__rfmShieldDead = null;
+			for (const k of Object.keys(tmp)) {
+				if (tmp[k] && Object.keys(tmp[k]).length) {
+					self._deadStreams[k] = Object.assign({}, self._deadStreams[k] || {}, tmp[k]);
+				}
+			}
+		}, 1200);
+		return fn.apply(self, arguments);
+	};
+};
+
+if (typeof RadioForMe.prototype.tapFilterPlay === 'function') {
+	RadioForMe.prototype.tapFilterPlay = RadioForMe.prototype.__rfmTapShield(RadioForMe.prototype.tapFilterPlay);
+}
+if (typeof RadioForMe.prototype.tapFilterReplaceItems === 'function') {
+	RadioForMe.prototype.tapFilterReplaceItems = RadioForMe.prototype.__rfmTapShield(RadioForMe.prototype.tapFilterReplaceItems);
+}
+}
