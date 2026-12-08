@@ -145,6 +145,8 @@
 // В настройках — секция «ИЗОЛЯТОР потоков»: обзор, оживление, проба,
 // замена адреса, добавление резерва, удаление карантинного потока;
 // первичный адрес защищён — не заменяется и не удаляется
+// v2.0.41: секция «ИЗОЛЯТОР потоков» и обработчик действий quarantineAction
+// добавлены к карантину потоков v2.0.40
 
 'use strict';
 
@@ -160,7 +162,7 @@ const IMAGES_DIR = path.join(__dirname, 'images');
 const LOGO_EXTS = ['png', 'ico', 'svg', 'jpg', 'gif'];
 
 // v1.7.0: версия и дата релиза — показываются в секции «О плагине»
-const PLUGIN_VERSION = 'v2.0.40'; // v2.0.40: карантин потоков — пометки в записи станции, тап тихо обходит карантин, секция «ИЗОЛЯТОР потоков»
+	const PLUGIN_VERSION = 'v2.0.41'; // v2.0.41: сборка дополнена секцией «ИЗОЛЯТОР потоков» и обработчиком действий; версия поднята, чтобы малина с частичной v2.0.40 увидела обновление
 const PLUGIN_RELEASE_DATE = '2026-12-08';
 // ---------- i18n (v2.0): русский и английский ----------
 // Словарь — в lang-en.js; переводятся только точные совпадения строк,
@@ -945,6 +947,49 @@ RadioForMe.prototype.getUIConfig = function () {
 
 		// v1.7.0: «О плагине» — в самом конце списка секций, с версией и датой релиза
 		const relDate = PLUGIN_RELEASE_DATE.split('-').reverse().join('.');
+
+		// v2.0.41: секция «ИЗОЛЯТОР потоков» — обзор, оживление, проба,
+		// замена адреса, добавление резерва, удаление карантинного потока
+		(function () {
+			const qzData = readDataFile();
+			let qzAll = 0;
+			let qzDead = 0;
+			const qzOptions = [];
+			qzData.stations.slice().sort(function (x, y) { return self.cmpRu(x && x.name, y && y.name); }).forEach(function (r) {
+				if (!r || !r.uri) return;
+				const dead = (r.deadStreams && typeof r.deadStreams === "object") ? r.deadStreams : {};
+				const streams = [String(r.uri).trim()]
+					.concat(Array.isArray(r.alternates) ? r.alternates.map(function (a) { return String(a).trim(); }) : [])
+					.filter(function (u, k, arr) { return u && arr.indexOf(u) === k; });
+				streams.forEach(function (u, k) {
+					qzAll++;
+					let label = (r.name || r.uri) + " — " + (k === 0 ? tStr("Основной поток") : tStr("Резерв ") + k);
+					if (dead[u]) { qzDead++; label += tStr(" — в карантине с ") + dead[u]; }
+					qzOptions.push({ value: u, label: label });
+				});
+			});
+			uiconf.sections.push({
+				id: "radio_library_section_quar",
+				element: "section",
+				label: tStr("ИЗОЛЯТОР потоков"),
+				icon: "fa fa-life-ring",
+				description: tStr("Обзор карантинных потоков — только чтение, строки обновляются при открытии настроек. «Поток»: выбор потока любой станции (карантинные помечены датой). «Адрес»: пусто — операция по выбранному потоку; вписанный адрес используется в «Заменить адрес» и «Добавить резерв». «Действие»: Оживить — снять карантин; Проверить поток — проба выбранного потока; Заменить адрес — у выбранного резерва; Добавить резерв — к станции выбранного потока (с пробой); Удалить поток — только карантинный. Первичный адрес защищён: не заменяется и не удаляется. После операции откройте настройки заново (F5)."),
+				content: [
+					{ id: "qz_overview", type: "text", element: "text", label: tStr("Потоков в карантин: "), description: qzDead + " / " + qzAll },
+					{ id: "qz_stream", type: "select", element: "select", label: tStr("Поток (станция — адрес)"), value: { value: "", label: tStr("— выберите —") }, options: qzOptions },
+					{ id: "qz_addr", type: "text", element: "input", label: tStr("Адрес"), value: "" },
+					{ id: "qz_action", type: "select", element: "select", label: tStr("Действие"), value: { value: "", label: tStr("— выберите —") }, options: [
+						{ value: "revive", label: tStr("Оживить") },
+						{ value: "check", label: tStr("Проверить поток") },
+						{ value: "replace", label: tStr("Заменить адрес") },
+						{ value: "add", label: tStr("Добавить резерв") },
+						{ value: "delete", label: tStr("Удалить поток") }
+					] }
+				],
+				onSave: { type: "controller", endpoint: "music_service/radio-for-me", method: "quarantineAction" },
+				saveButton: { label: tStr("Сохранить"), data: ["qz_stream", "qz_addr", "qz_action"] }
+			});
+		})();
 
 		// v2.0.6: секция «Обновления» — перед «О плагине»
 		const upInfo = (function () {
@@ -3257,6 +3302,100 @@ RadioForMe.prototype.checkExisting = function () {
 	} catch (e) {
 		self.commandRouter.pushToastMessage('error', tStr('Импорт радио'), tStr('Ошибка: ') + e.message);
 	}
+};
+
+// v2.0.41: обработчик секции «ИЗОЛЯТОР потоков» — действия над карантином потоков.
+// Работает с теми же структурами, что и карантин проверки: deadStreams записи
+// станции в stations-data.json, резервы — alternates. После любой операции
+// откройте настройки заново (F5).
+RadioForMe.prototype.quarantineAction = function (payload) {
+	const self = this;
+	const defer = libQ.defer();
+	const action = String(self.plainValue(payload.qz_action) || "").trim();
+	const stream = String(self.plainValue(payload.qz_stream) || "").trim();
+	const newAddr = String(self.plainValue(payload.qz_addr) || "").trim();
+	if (!action) { self.toast("info", tStr("Выберите действие")); defer.resolve({}); return defer.promise; }
+	if (!stream) { self.toast("info", tStr("Выберите поток")); defer.resolve({}); return defer.promise; }
+	try {
+		const data = readDataFile();
+		let rec = null;
+		for (const r of data.stations) {
+			if (!r || !r.uri) continue;
+			if (String(r.uri).trim() === stream) { rec = r; break; }
+			if (Array.isArray(r.alternates) && r.alternates.some(function (a) { return String(a).trim() === stream; })) { rec = r; break; }
+		}
+		if (!rec) { self.toast("error", tStr("Выберите поток")); defer.resolve({}); return defer.promise; }
+		if (!rec.deadStreams || typeof rec.deadStreams !== "object") rec.deadStreams = {};
+		const isPrimary = String(rec.uri).trim() === stream;
+		if (action === "revive") {
+			if (rec.deadStreams[stream]) { delete rec.deadStreams[stream]; writeDataFile(data); self.toast("success", tStr("Поток оживлён: ") + stream); }
+			else self.toast("info", tStr("Поток отвечает: ") + stream);
+		} else if (action === "check") {
+			checkStream(stream, function (ok) {
+				if (ok) {
+					if (rec.deadStreams[stream]) { delete rec.deadStreams[stream]; writeDataFile(data); }
+					self.toast("success", tStr("Поток отвечает: ") + stream);
+				} else {
+					self.toast("error", tStr("Поток не отвечает: ") + stream);
+				}
+			});
+		} else if (action === "replace") {
+			if (isPrimary) {
+				self.toast("error", tStr("Первичный адрес защищён — операция отменена"));
+			} else if (!newAddr) {
+				self.toast("info", tStr("Замена адреса: впишите новый адрес"));
+			} else if (String(rec.uri).trim() === newAddr || (Array.isArray(rec.alternates) && rec.alternates.some(function (a) { return String(a).trim() === newAddr; }))) {
+				self.toast("info", tStr("Адрес не изменён — совпадает с текущим"));
+			} else {
+				const idx = rec.alternates.indexOf(stream);
+				if (idx === -1) { self.toast("error", tStr("Выберите поток")); }
+				else {
+					rec.alternates[idx] = newAddr;
+					if (rec.deadStreams[stream]) delete rec.deadStreams[stream];
+					if (rec.active && String(rec.active).trim() === stream) rec.active = newAddr;
+					writeDataFile(data);
+					self.toast("success", tStr("Адрес заменён: ") + newAddr);
+				}
+			}
+		} else if (action === "add") {
+			if (!newAddr) {
+				self.toast("info", tStr("Добавление резерва: впишите адрес"));
+			} else if (String(rec.uri).trim() === newAddr || (Array.isArray(rec.alternates) && rec.alternates.some(function (a) { return String(a).trim() === newAddr; }))) {
+				self.toast("info", tStr("Адрес не изменён — совпадает с текущим"));
+			} else {
+				checkStream(newAddr, function (ok) {
+					if (ok) {
+						if (!Array.isArray(rec.alternates)) rec.alternates = [];
+						rec.alternates.push(newAddr);
+						writeDataFile(data);
+						self.toast("success", tStr("Резерв добавлен: ") + newAddr);
+					} else {
+						self.toast("error", tStr("Проверка не удалась: ") + newAddr);
+					}
+				});
+			}
+		} else if (action === "delete") {
+			if (isPrimary) {
+				self.toast("error", tStr("Первичный адрес защищён — операция отменена"));
+			} else if (!rec.deadStreams[stream]) {
+				self.toast("info", tStr("Удаление потока: выберите карантинный поток"));
+			} else {
+				const idx2 = Array.isArray(rec.alternates) ? rec.alternates.indexOf(stream) : -1;
+				if (idx2 !== -1) rec.alternates.splice(idx2, 1);
+				delete rec.deadStreams[stream];
+				writeDataFile(data);
+				self.toast("success", tStr("Поток удалён: ") + stream);
+			}
+		} else {
+			self.toast("info", tStr("Выберите действие"));
+		}
+		defer.resolve({});
+	} catch (e) {
+		self.logger.error("[radio-for-me] quarantineAction: " + e.stack);
+		self.toast("error", tStr("Ошибка: ") + e.message);
+		defer.reject(e);
+	}
+	return defer.promise;
 };
 
 // === Возврат всех записей из изолятора ===
