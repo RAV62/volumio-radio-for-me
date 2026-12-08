@@ -4997,3 +4997,192 @@ RadioForMe.prototype.onStop = function () {
 };
 
 }
+// ============================================================
+// v2.0.36: единый тост «Резервов нет», самооживление потоков,
+// защита от перекрёстной атрибуции декод-ошибок
+// ============================================================
+if (!RadioForMe.prototype.__rfm36) {
+RadioForMe.prototype.__rfm36 = true;
+
+// словарь: новая строка
+try {
+	if (!R_EN_PREFIX.some(function (p) { return p[0] === 'Поток ожил: '; })) {
+		R_EN_PREFIX.push(['Поток ожил: ', 'Stream revived: ']);
+	}
+} catch (e) {}
+
+// единый тост: «Резервы закончились» превращается в «Резервов нет»
+// (текст на месте вызова уже переведён tStr — правим обе языковые записи)
+if (RadioForMe.prototype.toast) {
+	const __rfmToastFn36 = RadioForMe.prototype.toast;
+	RadioForMe.prototype.toast = function (kind, msg) {
+		try {
+			let s = String(msg == null ? '' : msg);
+			if (s.indexOf('Резервы закончились: ') === 0) s = tStr('Резервов нет: ') + s.slice('Резервы закончились: '.length);
+			else if (s.indexOf('Backups are exhausted: ') === 0) s = tStr('Резервов нет: ') + s.slice('Backups are exhausted: '.length);
+			return __rfmToastFn36.call(this, kind, s);
+		} catch (e) { return __rfmToastFn36.apply(this, arguments); }
+	};
+}
+
+// самооживление: погибший адрес заиграл устойчиво — снимаем с погибших
+RadioForMe.prototype.reviveStream = function (uri) {
+	const self = this;
+	const u = String(uri || '').trim();
+	if (!u || !self._deadStreams) return;
+	let touched = false;
+	for (const prim of Object.keys(self._deadStreams)) {
+		if (self._deadStreams[prim] && self._deadStreams[prim][u]) {
+			delete self._deadStreams[prim][u];
+			if (!Object.keys(self._deadStreams[prim]).length) delete self._deadStreams[prim];
+			touched = true;
+		}
+	}
+	if (!touched) return;
+	self._burialRetries = 0;
+	const rec = findRecordByUri(u);
+	self.toast('success', tStr('Поток ожил: ') + ((rec && rec.name) || u));
+	self.logger.info('[radio-for-me] поток ожил — снят с погибших: ' + u.slice(0, 90));
+};
+
+// наблюдение за плеером: + оживление погибшего адреса при устойчивом звуке
+RadioForMe.prototype.onPlayerState = function (state) {
+	const self = this;
+	const uri = String((state && state.uri) || '').trim();
+	const status = String((state && state.status) || '');
+	self._lastPushTs = Date.now();
+	self._lastStatus = status;
+	self._lastStateUri = uri;
+	if (status !== 'play' || !uri) {
+		if (self._reviveTimer) { try { clearTimeout(self._reviveTimer); } catch (e) {} self._reviveTimer = null; }
+		return;
+	}
+	self._lastPlayed = { uri: uri, ts: Date.now() };
+	self.onPlaySuccess(uri);
+	// v2.0.36: адрес числится погибшим, но играет — ждём 3 секунды
+	// устойчивого звука и оживляем: ложные похороны самоисцеляются
+	let isDead = false;
+	const ds = self._deadStreams || {};
+	for (const k of Object.keys(ds)) {
+		if (ds[k] && ds[k][uri]) { isDead = true; break; }
+	}
+	if (isDead && !self._switchBusy) {
+		if (self._reviveTimer) { try { clearTimeout(self._reviveTimer); } catch (e) {} }
+		self._reviveTimer = setTimeout(function () {
+			self._reviveTimer = null;
+			if (self._lastStatus === 'play' && String(self._lastStateUri || '').trim() === uri) self.reviveStream(uri);
+		}, 3000);
+	}
+	const pa = self._playAttempt;
+	if (pa && String(pa.uri).trim() === uri) {
+		if (self._confirmTimer) { try { clearTimeout(self._confirmTimer); } catch (e) {} }
+		self._confirmTimer = setTimeout(function () {
+			self._confirmTimer = null;
+			if (!self._playAttempt || String(self._playAttempt.uri).trim() !== uri) return;
+			if (self._lastStatus === 'play' && String(self._lastStateUri || '').trim() === uri) {
+				self._playConfirmed = uri;
+				self._playAttempt = null;
+				if (self._deadTimer) { try { clearTimeout(self._deadTimer); } catch (e) {} self._deadTimer = null; }
+				self.logger.info('[radio-for-me] сторож потока: устойчивый звук — наблюдение снято');
+			}
+		}, 2500);
+	}
+};
+
+// перехват тостов ядра: декод-ошибка учитывается только вне перехода —
+// во время переключения тост — эхо умирающего прежнего потока, его нельзя
+// вешать на новый адрес
+RadioForMe.prototype.onCoreToast = function (type, message) {
+	const self = this;
+	if (type !== 'error') return false;
+	if (!/decode/i.test(String(message || ''))) return false;
+	if (self._switchBusy) {
+		self.logger.info('[radio-for-me] тост ядра во время перехода — эхо прежнего потока, похорон нет');
+		return true;
+	}
+	let cand = '';
+	if (self._lastStatus === 'play' && self._lastStateUri) cand = String(self._lastStateUri).trim();
+	if (!cand && self._playAttempt) cand = String(self._playAttempt.uri).trim();
+	if (!cand && self._lastPlayed && Date.now() - self._lastPlayed.ts < 30000) cand = String(self._lastPlayed.uri).trim();
+	if (!cand) return false;
+	const rec = findRecordByUri(cand);
+	if (!rec) return false; // не наша станция (например, локальный файл) — тост ядра проходит
+	self.logger.warn('[radio-for-me] тост ядра: декод-ошибка потока ' + cand.slice(0, 90) + ' — похороны и переход');
+	if (self._playAttempt && String(self._playAttempt.uri).trim() === cand) {
+		self._playAttempt = null;
+		if (self._deadTimer) { try { clearTimeout(self._deadTimer); } catch (e) {} self._deadTimer = null; }
+	}
+	if (self._reviveTimer) { try { clearTimeout(self._reviveTimer); } catch (e) {} self._reviveTimer = null; }
+	self.buryStreamNow(cand, rec);
+	return true;
+};
+
+// тап по играющей однопоточной станции — серый тост «Резервов нет»
+if (typeof RadioForMe.prototype.tapFilterPlay === 'function') {
+	const __rfmTfp36 = RadioForMe.prototype.tapFilterPlay;
+	RadioForMe.prototype.tapFilterPlay = function (data) {
+		try {
+			const u = String((data && data.uri) || '').trim();
+			if (u && u.indexOf('http') === 0 && !this._switchBusy && !this._tapBusy) {
+				const rec = findRecordByUri(u);
+				if (rec) {
+					const chain = this.tapChain(rec);
+					const playingUri = String(this._lastStateUri || '').trim();
+					const playing = this._lastStatus === 'play' && playingUri;
+					const recOfPlaying = playing ? findRecordByUri(playingUri) : null;
+					const same = playing && (playingUri === u ||
+						(recOfPlaying && String(recOfPlaying.uri || '').trim() === String(rec.uri).trim()));
+					if (same && chain.length < 2) {
+						this.toast('info', tStr('Резервов нет: ') + (rec.name || u));
+					}
+				}
+			}
+		} catch (e) {}
+		return __rfmTfp36.apply(this, arguments);
+	};
+}
+if (typeof RadioForMe.prototype.tapFilterReplaceItems === 'function') {
+	const __rfmTfri36 = RadioForMe.prototype.tapFilterReplaceItems;
+	RadioForMe.prototype.tapFilterReplaceItems = function (data, name) {
+		try {
+			const isQueue = name === 'addQueueItems' || name === 'sm.addQueueItems';
+			if (isQueue && data && !this._switchBusy) {
+				const now = Date.now();
+				const debounced = this._tapDebounce && (now - this._tapDebounce < 250);
+				if (!debounced) {
+					const items = Array.isArray(data) ? data
+						: (data && Array.isArray(data.list)) ? data.list
+						: (data && Array.isArray(data.items)) ? data.items
+						: (typeof data === 'object') ? [data] : [];
+					for (const it of items) {
+						const u = String((it && it.uri) || '').trim();
+						if (!u || u.indexOf('http') !== 0) continue;
+						const rec = findRecordByUri(u);
+						if (!rec) continue;
+						const chain = this.tapChain(rec);
+						const playingUri = String(this._lastStateUri || '').trim();
+						const playing = this._lastStatus === 'play' && playingUri;
+						const recOfPlaying = playing ? findRecordByUri(playingUri) : null;
+						const same = playing && (playingUri === u ||
+							(recOfPlaying && String(recOfPlaying.uri || '').trim() === String(rec.uri).trim()));
+						if (same && chain.length < 2) {
+							this.toast('info', tStr('Резервов нет: ') + (rec.name || u));
+							break;
+						}
+					}
+				}
+			}
+		} catch (e) {}
+		return __rfmTfri36.apply(this, arguments);
+	};
+}
+
+// при останове снять таймер оживления
+const __rfmOnStop36 = RadioForMe.prototype.onStop;
+RadioForMe.prototype.onStop = function () {
+	try {
+		if (this._reviveTimer) { clearTimeout(this._reviveTimer); this._reviveTimer = null; }
+	} catch (e) {}
+	return __rfmOnStop36.apply(this, arguments);
+};
+}
