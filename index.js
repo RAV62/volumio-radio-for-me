@@ -137,6 +137,14 @@
 // имя» (по-английски — No backups); автоочистка осиротевших привязок
 // выполняется кнопкой «Проверить загруженные станции» с отчётом в сводке,
 // секция «Обслуживание списков» удалена
+// v2.0.40: карантин потоков. Проверка кнопкой пробует ВСЕ адреса каждой
+// станции; молчавшие во всех проходах получают пометку deadStreams в записи
+// станции (stations-data.json), ответившие — оживляются автоматически.
+// Станция уходит в ИЗОЛЯТОР только если молчат все её потоки. Тап тихо
+// обходит карантинные потоки (в карантине вся цепочка — играет как есть).
+// В настройках — секция «ИЗОЛЯТОР потоков»: обзор, оживление, проба,
+// замена адреса, добавление резерва, удаление карантинного потока;
+// первичный адрес защищён — не заменяется и не удаляется
 
 'use strict';
 
@@ -152,7 +160,7 @@ const IMAGES_DIR = path.join(__dirname, 'images');
 const LOGO_EXTS = ['png', 'ico', 'svg', 'jpg', 'gif'];
 
 // v1.7.0: версия и дата релиза — показываются в секции «О плагине»
-const PLUGIN_VERSION = 'v2.0.39'; // v2.0.39: тост «Резервов нет» по тапу; автоочистка сирот — на кнопке проверки; секция «Обслуживание списков» удалена
+const PLUGIN_VERSION = 'v2.0.40'; // v2.0.40: карантин потоков — пометки в записи станции, тап тихо обходит карантин, секция «ИЗОЛЯТОР потоков»
 const PLUGIN_RELEASE_DATE = '2026-12-08';
 // ---------- i18n (v2.0): русский и английский ----------
 // Словарь — в lang-en.js; переводятся только точные совпадения строк,
@@ -167,7 +175,42 @@ const R_EN_PREFIX = [['Ошибка: ', 'Error: '], ['Файл не читает
 	['Резервов нет: ', 'No backups: '],
 	['Очищено привязок: ', 'Bindings cleaned: '],
 	['Настройки сохранены. Откройте настройки заново (F5)', 'Settings saved. Reopen the settings page (F5)'],
-	['Ошибка сохранения настроек', 'Failed to save settings']];
+	['Ошибка сохранения настроек', 'Failed to save settings'],
+	// v2.0.40: карантин потоков (длинные строки — раньше коротких префиксов)
+	['Обзор карантинных потоков — только чтение, строки обновляются при открытии настроек. «Поток»: выбор потока любой станции (карантинные помечены датой). «Адрес»: пусто — операция по выбранному потоку; вписанный адрес используется в «Заменить адрес» и «Добавить резерв». «Действие»: Оживить — снять карантин; Проверить поток — проба выбранного потока; Заменить адрес — у выбранного резерва; Добавить резерв — к станции выбранного потока (с пробой); Удалить поток — только карантинный. Первичный адрес защищён: не заменяется и не удаляется. После операции откройте настройки заново (F5).', 'Quarantined streams review — read-only; lines refresh when the settings page is reopened. "Stream": pick a stream of any station (quarantined ones show their date). "Address": empty — operate on the selected stream; an entered address is used by "Replace address" and "Add backup". "Action": Revive — clear quarantine; Check stream — probe the selected stream; Replace address — for the selected backup; Add backup — to the station of the selected stream (with a probe); Delete stream — quarantined only. The primary address is protected: it cannot be replaced or deleted. Reopen the settings page (F5) after any operation.'],
+	['ИЗОЛЯТОР потоков', 'Stream QUARANTINE'],
+	['Потоков в карантин: ', 'Streams quarantined: '],
+	['Ожило потоков: ', 'Streams revived: '],
+	['Поток не отвечает: ', 'Stream does not respond: '],
+	['Поток отвечает: ', 'Stream responds: '],
+	['Поток оживлён: ', 'Stream revived: '],
+	['Проверить поток', 'Check stream'],
+	['Проверка потока', 'Stream check'],
+	['Заменить адрес', 'Replace address'],
+	['Добавить резерв', 'Add backup'],
+	['Удалить поток', 'Delete stream'],
+	['Оживить', 'Revive'],
+	['Действие', 'Action'],
+	['Поток (станция — адрес)', 'Stream (station — address)'],
+	['Основной поток', 'Primary stream'],
+	['Резерв ', 'Backup '],
+	[' — в карантине с ', ' — quarantined since '],
+	['Адрес не изменён — совпадает с текущим', 'Address unchanged — same as the current one'],
+	['Адрес заменён: ', 'Address replaced: '],
+	['Адрес', 'Address'],
+	['Выберите действие', 'Select an action'],
+	['Выберите поток', 'Select a stream'],
+	['Впишите адрес', 'Enter an address'],
+	['Первичный адрес защищён — операция отменена', 'The primary address is protected — operation cancelled'],
+	['Удаление потока: выберите карантинный поток', 'Delete stream: pick a quarantined stream'],
+	['Замена адреса: выберите резерв', 'Replace address: pick a backup'],
+	['Замена адреса: впишите новый адрес', 'Replace address: enter the new address'],
+	['Добавление резерва: впишите адрес', 'Add backup: enter the address'],
+	['Резерв добавлен: ', 'Backup added: '],
+	['Поток удалён: ', 'Stream deleted: '],
+	['Проверка не удалась: ', 'Check failed: '],
+	['Карантин пуст — потоков нет', 'Quarantine is empty — no streams'],
+	['Карантин потоков очищен. Откройте настройки заново (F5)', 'Stream quarantine cleared. Reopen the settings page (F5)']];
 const SUM_RULES = [
 	['простое после загрузки', 'idle after boot'],
 	['тишина после останова', 'silence after stop'],
@@ -1425,16 +1468,17 @@ RadioForMe.prototype.deleteMarkedSave = function (payload) {
 // записи осознанно живут вне нативного списка (карантин импорта).
 // Резервы живых станций защищены — uri из их списков alternates сохраняются.
 // Очистка не чаще раза в минуту
-RadioForMe.prototype.sweepOrphans = function (stations) {
+RadioForMe.prototype.sweepOrphans = function (stations, force) {
 	const self = this;
 	// v2.0.39: подчистка сирот выполняется по кнопке проверки станций
 	// (checkExisting), настройка «Автоочистка сирот» упразднена вместе
-	// с секцией «Обслуживание списков»; возвращает число убранных записей
+	// с секцией «Обслуживание списков»; возвращает число убранных записей.
+	// v2.0.40: force — вызов от кнопки минует минутный троттлинг
 	const now = Date.now();
-	if (self._lastSweep && now - self._lastSweep < 60000) return;
+	if (!force && self._lastSweep && now - self._lastSweep < 60000) return 0;
 	if (!Array.isArray(stations) || !stations.length) {
 		self.logger.warn('[radio-for-me] sweepOrphans: нативный список недоступен — подчистка пропущена');
-		return;
+		return 0;
 	}
 	self._lastSweep = now;
 	let removedTotal = 0;
@@ -1527,29 +1571,12 @@ RadioForMe.prototype.sweepOrphans = function (stations) {
 	return removedTotal;
 };
 
-// v1.7.2: === Автопроверка станций ===
-// v2.0.33: из автоматики v1.7.x осталась только автоочистка сирот — штрафы,
-// прогоны и пробы вычищены. Сторож — детектор мёртвого потока, без переходов.
-
-// Настройки по умолчанию (config.json, ключи chk_*)
-const CHK_DEFAULTS = {
-	chk_orphans: true   // автоочистка осиротевших привязок при обходах списков
-};
 
 
 
-// Свежая настройка автоочистки сирот: config.json поверх значения по умолчанию.
-// Кэш на 5 секунд: readCheckCfg вызывается на каждом pushState
-RadioForMe.prototype.readCheckCfg = function () {
-	const now = Date.now();
-	if (this._chkCache && this._chkCacheTs && now - this._chkCacheTs < 5000) return this._chkCache;
-	const c = this.readConfig();
-	const out = {};
-	for (const k in CHK_DEFAULTS) out[k] = (c[k] === undefined || c[k] === null || c[k] === '') ? CHK_DEFAULTS[k] : !!c[k];
-	this._chkCache = out;
-	this._chkCacheTs = now;
-	return out;
-};
+
+
+// v2.0.40: остатки автонастройки v1.7.x (CHK_DEFAULTS, readCheckCfg) вычищены
 
 // v2.0.6: секция «Обновления» — проверка и установка обновления с GitHub
 // Скачиваем package.json репозитория (raw) и сравниваем версии; обновление —
@@ -2046,7 +2073,9 @@ RadioForMe.prototype.tapPointer = function (primaryUri) {
 	return this._tapPointers[String(primaryUri).trim()];
 };
 
-// Цепочка потоков записи: основной + резервы (без повторов)
+// Цепочка потоков записи: основной + резервы (без повторов).
+// v2.0.40: карантинные потоки (deadStreams записи) тап молча обходит;
+// если в карантине вся цепочка — играем как есть
 RadioForMe.prototype.tapChain = function (rec) {
 	const chain = [String(rec.uri).trim()];
 	if (Array.isArray(rec.alternates)) {
@@ -2055,7 +2084,9 @@ RadioForMe.prototype.tapChain = function (rec) {
 			if (t && chain.indexOf(t) === -1) chain.push(t);
 		}
 	}
-	return chain;
+	const dead = (rec && rec.deadStreams && typeof rec.deadStreams === 'object') ? rec.deadStreams : {};
+	const live = chain.filter(function (u) { return !dead[u]; });
+	return (live.length > 0 && live.length < chain.length) ? live : chain;
 };
 
 // Фильтр воспроизведения: решает, что играть вместо запрошенного адреса
@@ -2094,6 +2125,7 @@ RadioForMe.prototype.tapFilterPlay = function (data) {
 		// Повторный тап по играющей станции: следующий поток цепочки
 		if (chain.length < 2) {
 			self.logger.info('[radio-for-me] тап: резервов нет — ' + (rec.name || uri));
+			self.toast('info', tStr('Резервов нет: ') + (rec.name || uri));
 			return data;
 		}
 		if (self._tapBusy) {
@@ -3043,7 +3075,7 @@ RadioForMe.prototype.checkExisting = function () {
 		// v2.0.39: автоочистка осиротевших привязок — привязана к этой кнопке:
 		// перед проверкой выметаются следы станций, которых нет в «Мои веб-радио»
 		// (карантин и резервы живых станций не трогаются)
-		const swept = self.sweepOrphans(current) || 0;
+		const swept = self.sweepOrphans(current, true) || 0;
 
 		// dataMap: любой адрес (первичный или резерв) ведёт к записи
 		const dataMap = {};
@@ -3137,6 +3169,38 @@ RadioForMe.prototype.checkExisting = function () {
 				fs.renameSync(tmp, FAVOURITES_FILE);
 				self.saveNativeSnapshot();
 
+				// v2.0.40: карантин потоков — вердикты адресов уходят в deadStreams
+				// записи станции: молчавшие во всех проходах получают пометку с
+				// датой, ответившие — теряют её. Тап такие потоки не играет
+				let qzN = 0;
+				let rvN = 0;
+				try {
+					const ans = checkAll._lastAnswered || {};
+					const sil = checkAll._lastSilent || {};
+					const allUris = {};
+					for (const r0 of data.stations) {
+						if (!r0 || !r0.uri) continue;
+						allUris[String(r0.uri).trim()] = r0;
+						if (Array.isArray(r0.alternates)) {
+							for (const a0 of r0.alternates) allUris[String(a0).trim()] = r0;
+						}
+					}
+					for (const u0 of Object.keys(sil)) {
+						const r0 = allUris[u0];
+						if (!r0) continue;
+						if (!r0.deadStreams || typeof r0.deadStreams !== 'object') r0.deadStreams = {};
+						if (!r0.deadStreams[u0]) { r0.deadStreams[u0] = new Date().toISOString().slice(0, 10); qzN++; }
+					}
+					for (const u0 of Object.keys(ans)) {
+						const r0 = allUris[u0];
+						if (r0 && r0.deadStreams && r0.deadStreams[u0]) { delete r0.deadStreams[u0]; rvN++; }
+					}
+					if (qzN || rvN) writeDataFile(data);
+					self.logger.info('[radio-for-me] карантин потоков: в карантин ' + qzN + ', ожило ' + rvN);
+				} catch (eQ) {
+					self.logger.error('[radio-for-me] карантин потоков: ' + eQ.message);
+				}
+
 				// Мёртвые — в категорию ИЗОЛЯТОР (запись остаётся в списке)
 				if (deadItems.length) quarantineMark(data, deadItems);
 
@@ -3172,6 +3236,8 @@ RadioForMe.prototype.checkExisting = function () {
 				let summary = tStr('Живых: ') + alive.length + tStr(' из ') + items.length + '.';
 				if (revived) summary += tStr(' Вернулось из ИЗОЛЯТОРА: ') + revived + '.';
 				if (switched) summary += tStr(' Переключено на резерв: ') + switched + '.';
+				if (qzN) summary += ' ' + tStr('Потоков в карантин: ') + qzN + '.';
+				if (rvN) summary += ' ' + tStr('Ожило потоков: ') + rvN + '.';
 				if (deadItems.length) {
 					summary += tStr(' В ИЗОЛЯТОР переведено: ') + deadItems.length + briefNames(deadItems.map(function (i) { return i.name || i.uri; }));
 				}
@@ -4098,14 +4164,14 @@ function briefNames(names) {
 	return ' — ' + names.slice(0, 5).join('; ') + (names.length > 5 ? tStr(' и ещё ') + (names.length - 5) + tStr(' (полный список в журнале)') : '');
 }
 
-// Проверка списка станций с резервами: каждая станция пробует первичный
-// адрес, при сбое — резервы по порядку. Если вся цепочка молчит, проход
-// повторяется ещё CHAIN_ATTEMPTS - 1 раз с паузой CHAIN_PAUSE: разовые
-// 403 и таймауты часто временные, не повод отправлять станцию в изолятор.
-// В повторных проходах используется браузерный User-Agent: часть серверов
-// отдаёт 403 только незнакомым клиентам, хотя поток для плеера работает.
-// Рабочий адрес возвращается в item.uri; если сработал резерв, в item.primary
-// остаётся первичный адрес. Мёртвые возвращаются отдельным массивом deadItems
+// Проверка списка станций: v2.0.40 каждый проход пробует ВСЕ адреса цепочки
+// (не останавливаясь на первом ответе), повторные проходы — только молчавшие.
+// До CHAIN_ATTEMPTS проходов с паузой CHAIN_PAUSE: разовые 403 и таймауты
+// часто временные. В повторных проходах — браузерный User-Agent.
+// Рабочий адрес — в item.uri (первичный в приоритете), при сработавшем
+// резерве первичный сохраняется в item.primary. Мёртвые — в deadItems;
+// вердикты адресов (ответил/молчал) отдаются через checkAll._lastAnswered
+// и checkAll._lastSilent — их забирает checkExisting для карантина потоков
 
 const CHAIN_ATTEMPTS = 3; // полных проходов по цепочке адресов станции
 const CHAIN_PAUSE = 8000; // пауза между проходами, мс
@@ -4117,50 +4183,74 @@ function checkAll(items, limit, onProgress, done) {
 	let index = 0;
 	let finished = 0;
 	let switched = 0;
+	const answered = {};
+	const silent = {};
+	const itemUris = [];
 
 	function finishOne() {
-		if (finished === items.length) done(alive, deadNames, switched, deadItems);
+		if (finished !== items.length) return;
+		for (let i = 0; i < items.length; i++) {
+			const us = itemUris[i] || [];
+			for (const uu of us) {
+				if (answered[uu]) delete silent[uu];
+				else silent[uu] = true;
+			}
+		}
+		checkAll._lastAnswered = answered;
+		checkAll._lastSilent = silent;
+		done(alive, deadNames, switched, deadItems);
 	}
 
 	function next() {
 		if (index >= items.length) return;
+		const myIdx = index;
 		const item = items[index++];
-		const uris = [item.uri].concat(item.alternates || []);
-		let u = 0;
+		const uris = [String(item.uri).trim()]
+			.concat((item.alternates || []).map(function (a) { return String(a).trim(); }))
+			.filter(function (u2, k2, arr2) { return u2 && arr2.indexOf(u2) === k2; });
+		itemUris[myIdx] = uris;
 		let attempt = 0;
+		const hit = {};
 
-		function tryUri() {
-			checkStream(uris[u], function (ok) {
-				if (ok) {
+		function runPass(u) {
+			if (u >= uris.length) {
+				// рабочий адрес: первичный в приоритете, иначе первый ответивший
+				const okIdx = uris.findIndex(function (uu) { return hit[uu]; });
+				if (okIdx !== -1) {
 					finished++;
-					if (u > 0) {
+					if (okIdx > 0) {
 						switched++;
 						item.primary = uris[0];
 					}
-					item.uri = uris[u];
+					item.uri = uris[okIdx];
 					alive.push(item);
 					if (onProgress) onProgress(finished, items.length, item.name || item.uri, true);
 					next();
 					finishOne();
-				} else {
-					u++;
-					if (u < uris.length) return tryUri();
-					// вся цепочка молчит: повторный проход с паузой
-					attempt++;
-					if (attempt < CHAIN_ATTEMPTS) {
-						setTimeout(function () { u = 0; tryUri(); }, CHAIN_PAUSE);
-						return;
-					}
-					finished++;
-					deadItems.push(item);
-					deadNames.push(item.name || item.uri);
-					if (onProgress) onProgress(finished, items.length, item.name || item.uri, false);
-					next();
-					finishOne();
+					return;
 				}
+				// вся цепочка молчала в этом проходе: повторный проход с паузой
+				attempt++;
+				if (attempt < CHAIN_ATTEMPTS) {
+					setTimeout(function () { runPass(0); }, CHAIN_PAUSE);
+					return;
+				}
+				finished++;
+				deadItems.push(item);
+				deadNames.push(item.name || item.uri);
+				if (onProgress) onProgress(finished, items.length, item.name || item.uri, false);
+				next();
+				finishOne();
+				return;
+			}
+			// уже ответивший адрес в повторных проходах не пробуется
+			if (hit[uris[u]]) { runPass(u + 1); return; }
+			checkStream(uris[u], function (ok) {
+				if (ok) hit[uris[u]] = true;
+				runPass(u + 1);
 			});
 		}
-		tryUri();
+		runPass(0);
 	}
 
 	for (let i = 0; i < limit; i++) next();
