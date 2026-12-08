@@ -127,12 +127,12 @@
 // Автопроверка v1.7.x удалена целиком (штрафы, прогоны в простое и после
 // останова, авто-ИЗОЛЯТОР, проба интернета); в настройках — «Обслуживание
 // списков» с одной автоочисткой сирот. Тап-тосты обёрнуты в tStr
-// v2.0.34: авто-переход вернулся в минимальном виде: детектор не только тостует —
-// погибший поток сменяется следующим живым потоком цепочки (путь подачи — как
-// у тапа: сокет, затем перестройка очереди ядром; подтверждение — устойчивый
-// звук: uri совпал И статус play, перепроверка через 2,5 секунды). Мертва вся
-// цепочка — тост «Резервы закончились» и остановка: выбор станции за тапом.
-// Врата, пробы и штрафы из v2.0.30 не возвращаются
+// v2.0.38: вся автоматика после 2.0.19 снята: сторож-детектор, похороны,
+// обходы погибших, словарные записи сторожа. Тап всегда играет «следующий
+// поток цепочки по кругу» (играющая станция) или «последний выбор»
+// (неиграющая) — любой адрес пробуется как есть; мёртвый поток даёт ошибку
+// ядра, следующий тап уводит дальше. Замок 400 мс и сравнение по первичному
+// адресу — наследие 2.0.19/2.0.20, сохранены
 
 'use strict';
 
@@ -148,7 +148,7 @@ const IMAGES_DIR = path.join(__dirname, 'images');
 const LOGO_EXTS = ['png', 'ico', 'svg', 'jpg', 'gif'];
 
 // v1.7.0: версия и дата релиза — показываются в секции «О плагине»
-const PLUGIN_VERSION = 'v2.0.34'; // v2.0.34: детектор снова переключает — погибший поток сменяется следующим живым (путь подачи как у тапа)
+const PLUGIN_VERSION = 'v2.0.38'; // v2.0.38: тап без автоматики — как в 2.0.19; сторож, похороны, обходы и словарные записи сняты
 const PLUGIN_RELEASE_DATE = '2026-12-08';
 // ---------- i18n (v2.0): русский и английский ----------
 // Словарь — в lang-en.js; переводятся только точные совпадения строк,
@@ -160,10 +160,6 @@ try { R_EN = require('./lang-en'); } catch (e) { R_EN = {}; }
 const R_EN_PREFIX = [['Ошибка: ', 'Error: '], ['Файл не читается: ', 'Cannot read the file: '], ['Язык сохранён: ', 'Language saved: '], ['Категории сохранены. К удалению помечено: ', 'Categories saved. Marked for deletion: '], ['О плагине — ', 'About the plugin — '],
 	['Переключено на резерв: ', 'Switched to backup: '],
 	['Возврат на основной поток: ', 'Back to primary stream: '],
-	['Поток не отвечает — перехожу на резерв: ', 'Stream not responding — switching to backup: '],
-	['Поток не отвечает: ', 'Stream not responding: '],
-	['Резервов нет: ', 'No backups: '],
-	['Резервы закончились: ', 'Backups are exhausted: '],
 	['Настройки сохранены. Откройте настройки заново (F5)', 'Settings saved. Reopen the settings page (F5)'],
 	['Ошибка сохранения настроек', 'Failed to save settings']];
 const SUM_RULES = [
@@ -298,9 +294,7 @@ RadioForMe.prototype.onStop = function () {
 	try {
 		this.commandRouter.volumioRemoveToBrowseSources(ROOT);
 	} catch (e) {}
-	// v2.0.33: снимаем таймер детектора и отключаем слежение за плеером
-	if (this._deadTimer) { try { clearTimeout(this._deadTimer); } catch (e) {} this._deadTimer = null; }
-	this._playAttempt = null;
+// v2.0.38: отключаем слежение за плеером
 	if (this._sock) {
 		try { this._sock.off('pushState', this._stateHandler); this._sock.close(); } catch (e) {}
 		this._sock = null;
@@ -1544,9 +1538,6 @@ const CHK_DEFAULTS = {
 	chk_orphans: true   // автоочистка осиротевших привязок при обходах списков
 };
 
-// v2.0.21: сколько секунд ждать начала воспроизведения после добавления в
-// очередь, прежде чем поток считать мёртвым
-const DEAD_STREAM_WAIT = 10000;
 
 
 // Свежая настройка автоочистки сирот: config.json поверх значения по умолчанию.
@@ -2050,72 +2041,6 @@ RadioForMe.prototype.installPlayInterceptor = function () {
 	}
 };
 
-// v2.0.33: сторож-детектор мёртвого потока. markPlayAttempt фиксирует ожидание
-// начала воспроизведения после добавления в очередь; если за DEAD_STREAM_WAIT
-// секунд наша станция так и не заиграла (красный тост ядра, статус stop), поток
-// считается мёртвым: адрес попадает в сессионный набор погибших, тап обходит
-// его, пользователь получает тост. Переходов, проб и штрафов больше нет —
-// выбор станции и потоков за тапом. «Play» чужой станции попытку не снимает —
-// подтверждать должен именно поток нашей записи
-RadioForMe.prototype.markPlayAttempt = function (uri) {
-	const self = this;
-	const u = String(uri || '').trim();
-	if (!u || u.indexOf('http') !== 0) return;
-	self._playAttempt = { uri: u, ts: Date.now() };
-	if (self._deadTimer) { try { clearTimeout(self._deadTimer); } catch (e) {} }
-	self._deadTimer = setTimeout(function () {
-		self._deadTimer = null;
-		try { self.checkDeadStream(u); } catch (e) {}
-	}, DEAD_STREAM_WAIT);
-};
-
-RadioForMe.prototype.checkDeadStream = function (attemptUri) {
-	const self = this;
-	if (!self._playAttempt) return;
-	if (self._lastStatus === 'play') { self._playAttempt = null; return; }
-	if (self._switchBusy) return; // v2.0.34: идёт своя подача — окно переустановит она сама
-	const rec = findRecordByUri(attemptUri);
-	if (!rec) { self._playAttempt = null; return; }
-	// играет другая станция — пользователь ушёл сам, поток не виноват
-	const playingUri = String(self._lastStateUri || '').trim();
-	if (playingUri && playingUri !== String(attemptUri).trim()) {
-		const prec = findRecordByUri(playingUri);
-		if (!prec || String(prec.uri || '').trim() !== String(rec.uri || '').trim()) {
-			self._playAttempt = null;
-			self.logger.info('[radio-for-me] сторож потока: играет другая станция — наблюдение снято');
-			return;
-		}
-	}
-	self._playAttempt = null;
-	const chain = self.tapChain(rec);
-	const primary = String(rec.uri).trim();
-	self._deadStreams = self._deadStreams || {};
-	const deadSet = self._deadStreams[primary] = self._deadStreams[primary] || {};
-	deadSet[String(attemptUri).trim()] = true;
-	const alive = chain.filter(function (u) { return !deadSet[String(u).trim()]; }).length;
-	const name = rec.name || primary;
-	self.logger.warn('[radio-for-me] сторож потока: ' + String(attemptUri).slice(0, 90) + ' не отвечает (живых потоков: ' + alive + ' из ' + chain.length + ')');
-	if (chain.length < 2 || alive === 0) {
-		self.toast('error', tStr(chain.length < 2 ? 'Резервов нет: ' : 'Резервы закончились: ') + name);
-		return;
-	}
-	// v2.0.34: авто-переход на следующий живой поток — путь подачи как у тапа
-	let idx = chain.indexOf(String(attemptUri).trim());
-	if (idx === -1) idx = 0;
-	let target = null;
-	for (let k = 1; k < chain.length; k++) {
-		const cand = chain[(idx + k) % chain.length];
-		if (!deadSet[String(cand).trim()]) { target = cand; break; }
-	}
-	if (!target) { self.toast('error', tStr('Резервы закончились: ') + name); return; } // страховка
-	self._tapPointers = self._tapPointers || {};
-	self._tapPointers[primary] = target;
-	self.toast('info', tStr('Поток не отвечает — перехожу на резерв: ') + name);
-	self.playUriWithRetry(target, name, function (ok) {
-		if (ok) self.logger.info('[radio-for-me] сторож: переход на резерв состоялся — ' + target);
-		else self.logger.warn('[radio-for-me] сторож: переход не подтвердился — ' + target);
-	});
-};
 
 // Указатель потока станции (сессионный): основной адрес → текущий адрес
 RadioForMe.prototype.tapPointer = function (primaryUri) {
@@ -2179,20 +2104,9 @@ RadioForMe.prototype.tapFilterPlay = function (data) {
 		}
 		self._tapBusy = true;
 		setTimeout(function () { self._tapBusy = false; }, 400);
-		// v2.0.33: тап обходит погибшие адреса сессии
-		const deadSet = (self._deadStreams && self._deadStreams[primary]) || {};
 		let idx = chain.indexOf(cur);
 		if (idx === -1) idx = 0;
-		let target = null;
-		for (let k = 1; k < chain.length; k++) {
-			const cand = chain[(idx + k) % chain.length];
-			if (!deadSet[String(cand).trim()]) { target = cand; break; }
-		}
-		if (!target) {
-			self.logger.info('[radio-for-me] тап: живых потоков нет — играем как есть: ' + (rec.name || uri));
-			self.toast('error', tStr('Резервы закончились: ') + (rec.name || uri));
-			return data;
-		}
+		const target = chain[(idx + 1) % chain.length];
 		self._tapPointers = self._tapPointers || {};
 		self._tapPointers[primary] = target;
 		const label = rec.name || uri;
@@ -2210,19 +2124,13 @@ RadioForMe.prototype.tapFilterPlay = function (data) {
 
 	// Неиграющая станция (или играющая другая): подставляем последний выбор
 	self._tapPointers = self._tapPointers || {};
-	// v2.0.33: последний выбор мёртв — играем первый живой поток цепочки
-	const deadSet2 = (self._deadStreams && self._deadStreams[primary]) || {};
-	if (deadSet2[String(cur).trim()]) {
-		let target = null;
-		for (let k = 0; k < chain.length; k++) {
-			if (!deadSet2[String(chain[k]).trim()]) { target = chain[k]; break; }
-		}
-		if (!target) {
-			self.logger.info('[radio-for-me] тап: живых потоков нет — играем как есть: ' + (rec.name || uri));
-			self.toast('error', tStr('Резервы закончились: ') + (rec.name || uri));
-			return data;
-		}
-		cur = target;
+	// v2.0.38: плеер стоит — тап двигает круг вперёд: каждый тап даёт следующий
+	// поток цепочки, застрять на мёртвом адресе невозможно. Проверок и тостов нет
+	if (self._lastStatus === 'stop' && self.tapPointer(primary)) {
+		let idx = chain.indexOf(cur);
+		if (idx === -1) idx = 0;
+		cur = chain[(idx + 1) % chain.length];
+		self.logger.info('[radio-for-me] тап: плеер не играет — следующий поток: ' + cur);
 	}
 	if (cur !== uri) {
 		data = Object.assign({}, data, { uri: cur });
@@ -2298,20 +2206,9 @@ RadioForMe.prototype.tapFilterReplaceItems = function (data, name) {
 			}
 			self._tapBusy = true;
 			setTimeout(function () { self._tapBusy = false; }, 400);
-			// v2.0.33: тап обходит погибшие адреса сессии
-			const deadSet = (self._deadStreams && self._deadStreams[primary]) || {};
 			let idx = chain.indexOf(cur);
 			if (idx === -1) idx = 0;
-			let target = null;
-			for (let k = 1; k < chain.length; k++) {
-				const cand = chain[(idx + k) % chain.length];
-				if (!deadSet[String(cand).trim()]) { target = cand; break; }
-			}
-			if (!target) {
-				self.logger.info('[radio-for-me] тап: живых потоков нет — играем как есть: ' + (rec.name || uri));
-				self.toast('error', tStr('Резервы закончились: ') + (rec.name || uri));
-				continue;
-			}
+			const target = chain[(idx + 1) % chain.length];
 			self._tapPointers[primary] = target;
 			it.uri = target;
 			const label = rec.name || uri;
@@ -2322,19 +2219,12 @@ RadioForMe.prototype.tapFilterReplaceItems = function (data, name) {
 			// Неиграющая станция: играет последний выбранный поток (сессия)
 			// v2.0.19: диагностика — почему ветка сработала (статус/uri играющего)
 			self.logger.info('[radio-for-me] тап: не та станция — статус=' + self._lastStatus + ' играет=' + (playingUri || '<пусто>'));
-			// v2.0.33: последний выбор мёртв — играем первый живой поток цепочки
-			const deadSet2 = (self._deadStreams && self._deadStreams[primary]) || {};
-			if (deadSet2[String(cur).trim()]) {
-				let target = null;
-				for (let k = 0; k < chain.length; k++) {
-					if (!deadSet2[String(chain[k]).trim()]) { target = chain[k]; break; }
-				}
-				if (!target) {
-					self.logger.info('[radio-for-me] тап: живых потоков нет — играем как есть: ' + (rec.name || uri));
-					self.toast('error', tStr('Резервы закончились: ') + (rec.name || uri));
-					continue;
-				}
-				cur = target;
+			// v2.0.38: плеер стоит — тап двигает круг вперёд (без проверок и тостов)
+			if (self._lastStatus === 'stop' && self.tapPointer(primary)) {
+				let idx = chain.indexOf(cur);
+				if (idx === -1) idx = 0;
+				cur = chain[(idx + 1) % chain.length];
+				self.logger.info('[radio-for-me] тап: плеер не играет — следующий поток: ' + cur);
 			}
 			if (cur !== uri) {
 				it.uri = cur;
@@ -2342,28 +2232,11 @@ RadioForMe.prototype.tapFilterReplaceItems = function (data, name) {
 			}
 			self._tapPointers[primary] = cur;
 		}
-		self.markPlayAttempt(String(it.uri || '').trim());
-	}
-};
-
-// v2.0.25: свежее состояние плеера: кэш сокета, если моложе 15 секунд,
-// иначе прямой запрос к машине состояний — на случай отставания кэша
-RadioForMe.prototype.freshPlaying = function (cb) {
-	const now = Date.now();
-	if (this._lastPushTs && now - this._lastPushTs < 15000) {
-		return cb(String(this._lastStatus || ''), String(this._lastStateUri || '').trim());
-	}
-	try {
-		const st = this.commandRouter.stateMachine.getState();
-		return cb(String((st && st.status) || ''), String((st && st.uri) || '').trim());
-	} catch (e) {
-		return cb('', '');
 	}
 };
 
 // v2.0.10: подача воспроизведения на заданный адрес с контролем по pushState:
 // если за 3,5 секунды адрес не сменился — повторная подача другим путём (socket)
-// v2.0.29: подтверждение — устойчивый звук: uri совпал И статус play, перепроверка 2,5 с
 RadioForMe.prototype.playUriWithRetry = function (uri, label, cb) {
 	const self = this;
 	let done = false;
@@ -2377,21 +2250,11 @@ RadioForMe.prototype.playUriWithRetry = function (uri, label, cb) {
 	};
 	const attempt = function () {
 		const at = i++;
-		self.markPlayAttempt(uri);
 		try {
-			// v2.0.31: вторая попытка — полный путь тапа через ядро: перестройка
-			// очереди (очистка → добавление → игра). Живой журнал v2.0.30: сокет-
-			// подача «play» стартует звук, только когда плеер уже играет (тап-
-			// переключения на 320 и 256 подтвердились), а в состоянии stop после
-			// смерти потока она не пробивается: проба говорила «жив», две подачи
-			// прошли мимо, звук дал только тап
-			const smQ = (self.commandRouter && self.commandRouter.stateMachine) || null;
-			if (at > 0 && smQ && typeof smQ.clearAddPlayItems === 'function') {
-				self.logger.info('[radio-for-me] подача через ядро (перестройка очереди): ' + String(uri).slice(0, 90));
-				smQ.clearAddPlayItems([{ uri: uri, service: 'webradio', title: label }]);
-			} else if (self._sock) {
+			if (at > 0 && self._sock) {
 				self._sock.emit('play', { uri: uri, title: label, service: 'webradio' });
 			} else {
+				// v2.0.12: первая подача — через реальный путь воспроизведения
 				const d = { uri: uri, service: 'webradio', title: label };
 				if (typeof self.commandRouter.playerPlay === 'function') self.commandRouter.playerPlay(d);
 				else self.commandRouter.play(d);
@@ -2401,25 +2264,9 @@ RadioForMe.prototype.playUriWithRetry = function (uri, label, cb) {
 		}
 		setTimeout(function () {
 			if (done) return;
-			// v2.0.29: подтверждение — только устойчивый звук. Раньше хватало совпадения
-			// uri в состоянии: MPD ставит uri в очередь, но не подключается (миг play
-			// при буферизации, потом stop) — «переход подтверждён», а звука нет.
-			// Теперь: uri совпал И статус play — перепроверка через 2,5 секунды;
-			// не подтвердилось — повторная подача (эквивалент тапа), затем похороны
-			self.freshPlaying(function (st, nowUri) {
-				if (nowUri === uri && st === 'play') {
-					setTimeout(function () {
-						if (done) return;
-						self.freshPlaying(function (st2, nowUri2) {
-							if (nowUri2 === uri && st2 === 'play') finish(true);
-							else finish(false);
-						});
-					}, 2500);
-					return;
-				}
-				if (at < 1) attempt();
-				else finish(false);
-			});
+			if (self._lastStateUri === uri) { finish(true); return; }
+			if (at < 1) attempt();
+			else finish(false);
 		}, 3500);
 	};
 	attempt();
@@ -4693,537 +4540,4 @@ function parseExtinf(line) {
 	let m;
 	while ((m = attrRe.exec(head)) !== null) attrs[m[1].toLowerCase()] = m[2];
 	return { attrs: attrs, name: name };
-}
-
-// ============================================================
-// v2.0.35: мёртвый поток «Failed to decode» не глушит цикл.
-// Смерть во время игры ловится по красному тосту ядра (декод-ошибка
-// нашей станции): поток сразу в погибшие, тост ядра подавляется,
-// немедленный переход на следующий живой поток. Окно детектора не
-// сбрасывается повторными тапами того же адреса (правило v2.0.22)
-// и не гасится мигом play при буферизации — только устойчивым звуком
-// ============================================================
-if (!RadioForMe.prototype.__rfm35) {
-RadioForMe.prototype.__rfm35 = true;
-
-// перехват тостов ядра
-RadioForMe.prototype.installToastHook = function () {
-	const self = this;
-	const cr = this.commandRouter;
-	if (!cr || cr.__rfmToastPatched) return;
-	cr.__rfmToastPatched = true;
-	const orig = cr.pushToastMessage.bind(cr);
-	cr.pushToastMessage = function (type, title, message, icon, timeout) {
-		let handled = false;
-		try { handled = self.onCoreToast(type, message); } catch (e) {}
-		if (handled) return;
-		return orig(type, title, message, icon, timeout);
-	};
-	self.logger.info('[radio-for-me] перехват тостов ядра установлен');
-};
-
-RadioForMe.prototype.onCoreToast = function (type, message) {
-	if (type !== 'error') return false;
-	if (!/decode/i.test(String(message || ''))) return false;
-	let cand = String(this._lastStateUri || '').trim();
-	if (!cand && this._playAttempt) cand = String(this._playAttempt.uri).trim();
-	if (!cand && this._lastPlayed && this._lastPlayed.uri && Date.now() - this._lastPlayed.ts < 30000) {
-		cand = String(this._lastPlayed.uri).trim();
-	}
-	if (!cand) return false;
-	const rec = findRecordByUri(cand);
-	if (!rec) return false;
-	this.logger.warn('[radio-for-me] тост ядра: декод-ошибка потока ' + cand.slice(0, 90) + ' — похороны и переход');
-	if (this._playAttempt && String(this._playAttempt.uri).trim() === cand) {
-		this._playAttempt = null;
-		if (this._deadTimer) { try { clearTimeout(this._deadTimer); } catch (e) {} this._deadTimer = null; }
-	}
-	this.buryStreamNow(cand, rec);
-	return true;
-};
-
-// похороны потока с немедленным переходом
-RadioForMe.prototype.buryStreamNow = function (uri, rec, noSwitch) {
-	const self = this;
-	const u = String(uri || '').trim();
-	const primary = String(rec.uri).trim();
-	if (!u || !primary) return;
-	self._deadStreams = self._deadStreams || {};
-	const deadSet = self._deadStreams[primary] = self._deadStreams[primary] || {};
-	const already = !!deadSet[u];
-	deadSet[u] = true;
-	if (self._playAttempt) self._playAttempt = null;
-	if (self._deadTimer) { try { clearTimeout(self._deadTimer); } catch (e) {} self._deadTimer = null; }
-	if (self._confirmTimer) { try { clearTimeout(self._confirmTimer); } catch (e) {} self._confirmTimer = null; }
-	const chain = self.tapChain(rec);
-	const aliveUris = chain.filter(function (c) { return !deadSet[String(c).trim()]; });
-	const name = rec.name || primary;
-	if (!already) {
-		if (chain.length === 1) {
-			self.toast('error', tStr('Резервов нет: ') + name);
-		} else {
-			self.toast('error', tStr('Поток не отвечает: ') + name + ' (' + (chain.length - aliveUris.length) + '/' + chain.length + ')');
-			if (!aliveUris.length) self.toast('error', tStr('Резервы закончились: ') + name);
-		}
-	}
-	self.logger.warn('[radio-for-me] сторож потока: ' + u.slice(0, 90) + ' не отвечает (живых потоков: ' + aliveUris.length + ' из ' + chain.length + ')');
-	if (noSwitch) return;
-	if (!aliveUris.length) return;
-	if (self._switchBusy) {
-		self.logger.info('[radio-for-me] сторож потока: подача уже идёт — переход после неё');
-		return;
-	}
-	self.burySwitch(primary, rec);
-};
-
-RadioForMe.prototype.burySwitch = function (primary, rec) {
-	const self = this;
-	const chain = self.tapChain(rec);
-	const deadSet = (self._deadStreams && self._deadStreams[primary]) || {};
-	const cur = self.tapPointer(primary) || primary;
-	let idx = chain.indexOf(String(cur).trim());
-	if (idx === -1) idx = 0;
-	let target = null;
-	for (let k = 1; k <= chain.length; k++) {
-		const cand = chain[(idx + k) % chain.length];
-		if (!deadSet[String(cand).trim()]) { target = cand; break; }
-	}
-	if (!target) { self.toast('error', tStr('Резервы закончились: ') + (rec.name || primary)); return; }
-	self._tapPointers = self._tapPointers || {};
-	self._tapPointers[primary] = target;
-	self.logger.warn('[radio-for-me] сторож потока: перехожу на ' + target.slice(0, 90));
-	self.playUriWithRetry(target, rec.name || primary, function (ok) {
-		if (ok) { self._burialRetries = 0; self.logger.info('[radio-for-me] сторож потока: переход подтверждён'); return; }
-		self._burialRetries = (self._burialRetries || 0) + 1;
-		if (self._burialRetries <= 3) {
-			self.logger.warn('[radio-for-me] сторож потока: переход не подтвердился — повтор (' + self._burialRetries + '-й)');
-			setTimeout(function () { try { self.burySwitch(primary, rec); } catch (e) {} }, 1500);
-		} else {
-			self._burialRetries = 0;
-			self.toast('error', tStr('Резервы закончились: ') + (rec.name || primary));
-		}
-	});
-};
-
-// окно попытки: тот же адрес не сбрасывает окно
-RadioForMe.prototype.markPlayAttempt = function (uri) {
-	const self = this;
-	const u = String(uri || '').trim();
-	if (!u || u.indexOf('http') !== 0) return;
-	if (self._playAttempt && String(self._playAttempt.uri).trim() === u) return;
-	self._playConfirmed = null;
-	self._playAttempt = { uri: u, ts: Date.now() };
-	if (self._deadTimer) { try { clearTimeout(self._deadTimer); } catch (e) {} }
-	self._deadTimer = setTimeout(function () {
-		self._deadTimer = null;
-		try { self.checkDeadStream(u); } catch (e) {}
-	}, DEAD_STREAM_WAIT);
-};
-
-// детектор: вердикт — затем похороны с переходом
-RadioForMe.prototype.checkDeadStream = function (attemptUri) {
-	const self = this;
-	if (!self._playAttempt) return;
-	const u = String(attemptUri).trim();
-	if (self._playConfirmed === u) { self._playAttempt = null; return; }
-	if (self._lastStatus === 'play') {
-		const nowUri = String(self._lastStateUri || '').trim();
-		if (nowUri === u) {
-			self._deadTimer = setTimeout(function () {
-				self._deadTimer = null;
-				try { self.checkDeadStream(u); } catch (e) {}
-			}, 4000);
-			return;
-		}
-		const recNow = findRecordByUri(u);
-		const precNow = nowUri ? findRecordByUri(nowUri) : null;
-		if (recNow && precNow && String(precNow.uri || '').trim() === String(recNow.uri || '').trim()) {
-			self._playAttempt = null;
-			self.buryStreamNow(u, recNow, true);
-			return;
-		}
-		self._playAttempt = null;
-		self.logger.info('[radio-for-me] сторож потока: играет другая станция — наблюдение снято');
-		return;
-	}
-	self._playAttempt = null;
-	const rec = findRecordByUri(u);
-	if (!rec) return;
-	self.buryStreamNow(u, rec);
-};
-
-// pushState: миг play при буферизации окно не гасит
-RadioForMe.prototype.onPlayerState = function (state) {
-	const self = this;
-	const uri = String((state && state.uri) || '').trim();
-	const status = String((state && state.status) || '');
-	self._lastPushTs = Date.now();
-	self._lastStatus = status;
-	self._lastStateUri = uri;
-	if (status === 'play' && uri) {
-		self._lastPlayed = { uri: uri, ts: Date.now() };
-		self.onPlaySuccess(uri);
-		const pa = self._playAttempt;
-		if (pa && String(pa.uri).trim() === uri) {
-			if (self._confirmTimer) { try { clearTimeout(self._confirmTimer); } catch (e) {} }
-			self._confirmTimer = setTimeout(function () {
-				self._confirmTimer = null;
-				if (!self._playAttempt || String(self._playAttempt.uri).trim() !== uri) return;
-				if (self._lastStatus === 'play' && String(self._lastStateUri || '').trim() === uri) {
-					self._playConfirmed = uri;
-					self._playAttempt = null;
-					if (self._deadTimer) { try { clearTimeout(self._deadTimer); } catch (e) {} self._deadTimer = null; }
-					self.logger.info('[radio-for-me] сторож потока: устойчивый звук — наблюдение снято');
-				}
-			}, 2500);
-		}
-	}
-};
-
-if (!RadioForMe.prototype.freshPlaying) {
-	RadioForMe.prototype.freshPlaying = function (cb) {
-		const now = Date.now();
-		if (this._lastPushTs && now - this._lastPushTs < 15000) {
-			return cb(String(this._lastStatus || ''), String(this._lastStateUri || '').trim());
-		}
-		try {
-			const st = this.commandRouter.stateMachine.getState();
-			return cb(String((st && st.status) || ''), String((st && st.uri) || '').trim());
-		} catch (e) { return cb('', ''); }
-	};
-}
-
-// подача: в состоянии stop сразу полный путь ядра; замок снимается принудительно
-RadioForMe.prototype.playUriWithRetry = function (uri, label, cb) {
-	const self = this;
-	let done = false;
-	let i = 0;
-	self._switchBusy = true;
-	const finish = function (ok) {
-		if (done) return;
-		done = true;
-		self._switchBusy = false;
-		cb(ok);
-	};
-	setTimeout(function () {
-		if (!done) { self.logger.warn('[radio-for-me] подача: замок _switchBusy снят принудительно'); finish(false); }
-	}, 25000);
-	const attempt = function () {
-		const at = i++;
-		self.markPlayAttempt(uri);
-		try {
-			const smQ = (self.commandRouter && self.commandRouter.stateMachine) || null;
-			if (smQ && typeof smQ.clearAddPlayItems === 'function' && (at > 0 || self._lastStatus !== 'play')) {
-				self.logger.info('[radio-for-me] подача через ядро (перестройка очереди): ' + String(uri).slice(0, 90));
-				smQ.clearAddPlayItems([{ uri: uri, service: 'webradio', title: label }]);
-			} else if (self._sock) {
-				self._sock.emit('play', { uri: uri, title: label, service: 'webradio' });
-			} else {
-				const d = { uri: uri, service: 'webradio', title: label };
-				if (typeof self.commandRouter.playerPlay === 'function') self.commandRouter.playerPlay(d);
-				else self.commandRouter.play(d);
-			}
-		} catch (e) {
-			self.logger.error('[radio-for-me] play: ' + e.message);
-		}
-		setTimeout(function () {
-			if (done) return;
-			self.freshPlaying(function (st, nowUri) {
-				if (nowUri === uri && st === 'play') {
-					setTimeout(function () {
-						if (done) return;
-						self.freshPlaying(function (st2, nowUri2) {
-							if (nowUri2 === uri && st2 === 'play') finish(true);
-							else finish(false);
-						});
-					}, 2500);
-					return;
-				}
-				if (at < 1) attempt();
-				else finish(false);
-			});
-		}, 3500);
-	};
-	attempt();
-};
-
-// окно попытки заводится и на сырой тап (мутирующие ветки)
-if (typeof RadioForMe.prototype.tapFilterPlay === 'function') {
-	const __rfmTfp35 = RadioForMe.prototype.tapFilterPlay;
-	RadioForMe.prototype.tapFilterPlay = function (data) {
-		const r = __rfmTfp35.apply(this, arguments);
-		try {
-			const d = (r && typeof r === 'object' && r.uri !== undefined) ? r : data;
-			const u = String((d && d.uri) || '').trim();
-			if (u && u.indexOf('http') === 0 && !this._switchBusy && findRecordByUri(u)) this.markPlayAttempt(u);
-		} catch (e) {}
-		return r;
-	};
-}
-if (typeof RadioForMe.prototype.tapFilterReplaceItems === 'function') {
-	const __rfmTfri35 = RadioForMe.prototype.tapFilterReplaceItems;
-	RadioForMe.prototype.tapFilterReplaceItems = function (data, name) {
-		const r = __rfmTfri35.apply(this, arguments);
-		try {
-			if (this._switchBusy) return r;
-			const n = String(name || '');
-			if (n !== 'addQueueItems' && n !== 'sm.addQueueItems') return r;
-			const items = Array.isArray(data) ? data
-				: (data && Array.isArray(data.list)) ? data.list
-				: (data && Array.isArray(data.items)) ? data.items
-				: (data && typeof data === 'object') ? [data] : [];
-			for (const it of items) {
-				const u = String((it && it.uri) || '').trim();
-				if (u && u.indexOf('http') === 0 && findRecordByUri(u)) this.markPlayAttempt(u);
-			}
-		} catch (e) {}
-		return r;
-	};
-}
-
-// подключение перехвата тостов при старте
-const __rfmOnStart35 = RadioForMe.prototype.onStart;
-RadioForMe.prototype.onStart = function () {
-	try { this.installToastHook(); } catch (e) {}
-	return __rfmOnStart35.apply(this, arguments);
-};
-const __rfmOnStop35 = RadioForMe.prototype.onStop;
-RadioForMe.prototype.onStop = function () {
-	try {
-		if (this._confirmTimer) { clearTimeout(this._confirmTimer); this._confirmTimer = null; }
-		this._playConfirmed = null;
-	} catch (e) {}
-	return __rfmOnStop35.apply(this, arguments);
-};
-
-}
-// ============================================================
-// v2.0.36: единый тост «Резервов нет», самооживление потоков,
-// защита от перекрёстной атрибуции декод-ошибок
-// ============================================================
-if (!RadioForMe.prototype.__rfm36) {
-RadioForMe.prototype.__rfm36 = true;
-
-// словарь: новая строка
-try {
-	if (!R_EN_PREFIX.some(function (p) { return p[0] === 'Поток ожил: '; })) {
-		R_EN_PREFIX.push(['Поток ожил: ', 'Stream revived: ']);
-	}
-} catch (e) {}
-
-// единый тост: «Резервы закончились» превращается в «Резервов нет»
-// (текст на месте вызова уже переведён tStr — правим обе языковые записи)
-if (RadioForMe.prototype.toast) {
-	const __rfmToastFn36 = RadioForMe.prototype.toast;
-	RadioForMe.prototype.toast = function (kind, msg) {
-		try {
-			let s = String(msg == null ? '' : msg);
-			if (s.indexOf('Резервы закончились: ') === 0) s = tStr('Резервов нет: ') + s.slice('Резервы закончились: '.length);
-			else if (s.indexOf('Backups are exhausted: ') === 0) s = tStr('Резервов нет: ') + s.slice('Backups are exhausted: '.length);
-			return __rfmToastFn36.call(this, kind, s);
-		} catch (e) { return __rfmToastFn36.apply(this, arguments); }
-	};
-}
-
-// самооживление: погибший адрес заиграл устойчиво — снимаем с погибших
-RadioForMe.prototype.reviveStream = function (uri) {
-	const self = this;
-	const u = String(uri || '').trim();
-	if (!u || !self._deadStreams) return;
-	let touched = false;
-	for (const prim of Object.keys(self._deadStreams)) {
-		if (self._deadStreams[prim] && self._deadStreams[prim][u]) {
-			delete self._deadStreams[prim][u];
-			if (!Object.keys(self._deadStreams[prim]).length) delete self._deadStreams[prim];
-			touched = true;
-		}
-	}
-	if (!touched) return;
-	self._burialRetries = 0;
-	const rec = findRecordByUri(u);
-	self.toast('success', tStr('Поток ожил: ') + ((rec && rec.name) || u));
-	self.logger.info('[radio-for-me] поток ожил — снят с погибших: ' + u.slice(0, 90));
-};
-
-// наблюдение за плеером: + оживление погибшего адреса при устойчивом звуке
-RadioForMe.prototype.onPlayerState = function (state) {
-	const self = this;
-	const uri = String((state && state.uri) || '').trim();
-	const status = String((state && state.status) || '');
-	self._lastPushTs = Date.now();
-	self._lastStatus = status;
-	self._lastStateUri = uri;
-	if (status !== 'play' || !uri) {
-		if (self._reviveTimer) { try { clearTimeout(self._reviveTimer); } catch (e) {} self._reviveTimer = null; }
-		return;
-	}
-	self._lastPlayed = { uri: uri, ts: Date.now() };
-	self.onPlaySuccess(uri);
-	// v2.0.36: адрес числится погибшим, но играет — ждём 3 секунды
-	// устойчивого звука и оживляем: ложные похороны самоисцеляются
-	let isDead = false;
-	const ds = self._deadStreams || {};
-	for (const k of Object.keys(ds)) {
-		if (ds[k] && ds[k][uri]) { isDead = true; break; }
-	}
-	if (isDead && !self._switchBusy) {
-		if (self._reviveTimer) { try { clearTimeout(self._reviveTimer); } catch (e) {} }
-		self._reviveTimer = setTimeout(function () {
-			self._reviveTimer = null;
-			if (self._lastStatus === 'play' && String(self._lastStateUri || '').trim() === uri) self.reviveStream(uri);
-		}, 3000);
-	}
-	const pa = self._playAttempt;
-	if (pa && String(pa.uri).trim() === uri) {
-		if (self._confirmTimer) { try { clearTimeout(self._confirmTimer); } catch (e) {} }
-		self._confirmTimer = setTimeout(function () {
-			self._confirmTimer = null;
-			if (!self._playAttempt || String(self._playAttempt.uri).trim() !== uri) return;
-			if (self._lastStatus === 'play' && String(self._lastStateUri || '').trim() === uri) {
-				self._playConfirmed = uri;
-				self._playAttempt = null;
-				if (self._deadTimer) { try { clearTimeout(self._deadTimer); } catch (e) {} self._deadTimer = null; }
-				self.logger.info('[radio-for-me] сторож потока: устойчивый звук — наблюдение снято');
-			}
-		}, 2500);
-	}
-};
-
-// перехват тостов ядра: декод-ошибка учитывается только вне перехода —
-// во время переключения тост — эхо умирающего прежнего потока, его нельзя
-// вешать на новый адрес
-RadioForMe.prototype.onCoreToast = function (type, message) {
-	const self = this;
-	if (type !== 'error') return false;
-	if (!/decode/i.test(String(message || ''))) return false;
-	if (self._switchBusy) {
-		self.logger.info('[radio-for-me] тост ядра во время перехода — эхо прежнего потока, похорон нет');
-		return true;
-	}
-	let cand = '';
-	if (self._lastStatus === 'play' && self._lastStateUri) cand = String(self._lastStateUri).trim();
-	if (!cand && self._playAttempt) cand = String(self._playAttempt.uri).trim();
-	if (!cand && self._lastPlayed && Date.now() - self._lastPlayed.ts < 30000) cand = String(self._lastPlayed.uri).trim();
-	if (!cand) return false;
-	const rec = findRecordByUri(cand);
-	if (!rec) return false; // не наша станция (например, локальный файл) — тост ядра проходит
-	self.logger.warn('[radio-for-me] тост ядра: декод-ошибка потока ' + cand.slice(0, 90) + ' — похороны и переход');
-	if (self._playAttempt && String(self._playAttempt.uri).trim() === cand) {
-		self._playAttempt = null;
-		if (self._deadTimer) { try { clearTimeout(self._deadTimer); } catch (e) {} self._deadTimer = null; }
-	}
-	if (self._reviveTimer) { try { clearTimeout(self._reviveTimer); } catch (e) {} self._reviveTimer = null; }
-	self.buryStreamNow(cand, rec);
-	return true;
-};
-
-// тап по играющей однопоточной станции — серый тост «Резервов нет»
-if (typeof RadioForMe.prototype.tapFilterPlay === 'function') {
-	const __rfmTfp36 = RadioForMe.prototype.tapFilterPlay;
-	RadioForMe.prototype.tapFilterPlay = function (data) {
-		try {
-			const u = String((data && data.uri) || '').trim();
-			if (u && u.indexOf('http') === 0 && !this._switchBusy && !this._tapBusy) {
-				const rec = findRecordByUri(u);
-				if (rec) {
-					const chain = this.tapChain(rec);
-					const playingUri = String(this._lastStateUri || '').trim();
-					const playing = this._lastStatus === 'play' && playingUri;
-					const recOfPlaying = playing ? findRecordByUri(playingUri) : null;
-					const same = playing && (playingUri === u ||
-						(recOfPlaying && String(recOfPlaying.uri || '').trim() === String(rec.uri).trim()));
-					if (same && chain.length < 2) {
-						this.toast('info', tStr('Резервов нет: ') + (rec.name || u));
-					}
-				}
-			}
-		} catch (e) {}
-		return __rfmTfp36.apply(this, arguments);
-	};
-}
-if (typeof RadioForMe.prototype.tapFilterReplaceItems === 'function') {
-	const __rfmTfri36 = RadioForMe.prototype.tapFilterReplaceItems;
-	RadioForMe.prototype.tapFilterReplaceItems = function (data, name) {
-		try {
-			const isQueue = name === 'addQueueItems' || name === 'sm.addQueueItems';
-			if (isQueue && data && !this._switchBusy) {
-				const now = Date.now();
-				const debounced = this._tapDebounce && (now - this._tapDebounce < 250);
-				if (!debounced) {
-					const items = Array.isArray(data) ? data
-						: (data && Array.isArray(data.list)) ? data.list
-						: (data && Array.isArray(data.items)) ? data.items
-						: (typeof data === 'object') ? [data] : [];
-					for (const it of items) {
-						const u = String((it && it.uri) || '').trim();
-						if (!u || u.indexOf('http') !== 0) continue;
-						const rec = findRecordByUri(u);
-						if (!rec) continue;
-						const chain = this.tapChain(rec);
-						const playingUri = String(this._lastStateUri || '').trim();
-						const playing = this._lastStatus === 'play' && playingUri;
-						const recOfPlaying = playing ? findRecordByUri(playingUri) : null;
-						const same = playing && (playingUri === u ||
-							(recOfPlaying && String(recOfPlaying.uri || '').trim() === String(rec.uri).trim()));
-						if (same && chain.length < 2) {
-							this.toast('info', tStr('Резервов нет: ') + (rec.name || u));
-							break;
-						}
-					}
-				}
-			}
-		} catch (e) {}
-		return __rfmTfri36.apply(this, arguments);
-	};
-}
-
-// при останове снять таймер оживления
-const __rfmOnStop36 = RadioForMe.prototype.onStop;
-RadioForMe.prototype.onStop = function () {
-	try {
-		if (this._reviveTimer) { clearTimeout(this._reviveTimer); this._reviveTimer = null; }
-	} catch (e) {}
-	return __rfmOnStop36.apply(this, arguments);
-};
-}
-// ============================================================
-// v2.0.37: тап всегда идёт по кругу. Набор погибших видит только
-// сторож: на время тапа он прячется, записи под щитом возвращаются
-// в общий набор, тап никаких проверок не делает
-// ============================================================
-if (!RadioForMe.prototype.__rfm37) {
-RadioForMe.prototype.__rfm37 = true;
-
-RadioForMe.prototype.__rfmTapShield = function (fn) {
-	return function () {
-		const self = this;
-		if (!self.__rfmShieldOn) {
-			self.__rfmShieldOn = true;
-			self.__rfmShieldDead = self._deadStreams;
-			self._deadStreams = {};
-		}
-		if (self.__rfmShieldTimer) clearTimeout(self.__rfmShieldTimer);
-		self.__rfmShieldTimer = setTimeout(function () {
-			self.__rfmShieldTimer = null;
-			if (!self.__rfmShieldOn) return;
-			self.__rfmShieldOn = false;
-			const tmp = self._deadStreams || {};
-			self._deadStreams = self.__rfmShieldDead || {};
-			self.__rfmShieldDead = null;
-			for (const k of Object.keys(tmp)) {
-				if (tmp[k] && Object.keys(tmp[k]).length) {
-					self._deadStreams[k] = Object.assign({}, self._deadStreams[k] || {}, tmp[k]);
-				}
-			}
-		}, 1200);
-		return fn.apply(self, arguments);
-	};
-};
-
-if (typeof RadioForMe.prototype.tapFilterPlay === 'function') {
-	RadioForMe.prototype.tapFilterPlay = RadioForMe.prototype.__rfmTapShield(RadioForMe.prototype.tapFilterPlay);
-}
-if (typeof RadioForMe.prototype.tapFilterReplaceItems === 'function') {
-	RadioForMe.prototype.tapFilterReplaceItems = RadioForMe.prototype.__rfmTapShield(RadioForMe.prototype.tapFilterReplaceItems);
-}
 }
