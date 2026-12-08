@@ -1,6 +1,6 @@
 {
   "name": "radio-for-me",
-  "version": "2.0.43",
+  "version": "2.0.44",
   "description": "Радио для меня / My Radio",
   "main": "index.js",
   "author": "user",
@@ -27,3 +27,4 @@
   },
   "releaseDate": "2026-12-08"
 }
+
