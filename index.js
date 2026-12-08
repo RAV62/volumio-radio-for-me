@@ -133,6 +133,10 @@
 // (неиграющая) — любой адрес пробуется как есть; мёртвый поток даёт ошибку
 // ядра, следующий тап уводит дальше. Замок 400 мс и сравнение по первичному
 // адресу — наследие 2.0.19/2.0.20, сохранены
+// v2.0.39: тап по играющей однопоточной станции даёт тост «Резервов нет:
+// имя» (по-английски — No backups); автоочистка осиротевших привязок
+// выполняется кнопкой «Проверить загруженные станции» с отчётом в сводке,
+// секция «Обслуживание списков» удалена
 
 'use strict';
 
@@ -148,7 +152,7 @@ const IMAGES_DIR = path.join(__dirname, 'images');
 const LOGO_EXTS = ['png', 'ico', 'svg', 'jpg', 'gif'];
 
 // v1.7.0: версия и дата релиза — показываются в секции «О плагине»
-const PLUGIN_VERSION = 'v2.0.38'; // v2.0.38: тап без автоматики — как в 2.0.19; сторож, похороны, обходы и словарные записи сняты
+const PLUGIN_VERSION = 'v2.0.39'; // v2.0.39: тост «Резервов нет» по тапу; автоочистка сирот — на кнопке проверки; секция «Обслуживание списков» удалена
 const PLUGIN_RELEASE_DATE = '2026-12-08';
 // ---------- i18n (v2.0): русский и английский ----------
 // Словарь — в lang-en.js; переводятся только точные совпадения строк,
@@ -160,6 +164,8 @@ try { R_EN = require('./lang-en'); } catch (e) { R_EN = {}; }
 const R_EN_PREFIX = [['Ошибка: ', 'Error: '], ['Файл не читается: ', 'Cannot read the file: '], ['Язык сохранён: ', 'Language saved: '], ['Категории сохранены. К удалению помечено: ', 'Categories saved. Marked for deletion: '], ['О плагине — ', 'About the plugin — '],
 	['Переключено на резерв: ', 'Switched to backup: '],
 	['Возврат на основной поток: ', 'Back to primary stream: '],
+	['Резервов нет: ', 'No backups: '],
+	['Очищено привязок: ', 'Bindings cleaned: '],
 	['Настройки сохранены. Откройте настройки заново (F5)', 'Settings saved. Reopen the settings page (F5)'],
 	['Ошибка сохранения настроек', 'Failed to save settings']];
 const SUM_RULES = [
@@ -853,21 +859,8 @@ RadioForMe.prototype.getUIConfig = function () {
 			});
 			uiconf.sections.push(cimgsec);
 		}
-		// v2.0.33: секция «Обслуживание списков» — из автоматики осталась
-		// только автоочистка осиротевших привязок
-		const chk = self.readCheckCfg();
-		uiconf.sections.push({
-			id: 'radio_library_section_autocheck',
-			element: 'section',
-			label: tStr('Обслуживание списков'),
-			icon: 'fa fa-wrench',
-			description: tStr('Обслуживание данных библиотеки: автоочистка осиротевших привязок категорий и логотипов — чьи станции больше нет в «Мои веб-радио». Проверка выполняется при обходе списков.'),
-			content: [
-				{ id: 'chk_orphans', type: 'switch', element: 'switch', label: tStr('Автоочистка осиротевших привязок'), description: tStr('Удаляются привязки категорий и логотипов, чьих станций больше нет в «Мои веб-радио».'), value: !!chk.chk_orphans }
-			],
-			onSave: { type: 'controller', endpoint: 'music_service/radio-for-me', method: 'autoCheckSave' },
-			saveButton: { label: tStr('Сохранить'), data: ['chk_orphans'] }
-		});
+		// v2.0.39: секция «Обслуживание списков» удалена — автоочистка
+		// осиротевших привязок привязана к кнопке проверки станций
 
 		// v1.7.9: секция «Обслуживание» — перезапуск Volumio с подтверждением
 		uiconf.sections.push({
@@ -1434,8 +1427,9 @@ RadioForMe.prototype.deleteMarkedSave = function (payload) {
 // Очистка не чаще раза в минуту
 RadioForMe.prototype.sweepOrphans = function (stations) {
 	const self = this;
-	// v1.7.2: подчистка сирот под управлением настройки «Автоочистка сирот»
-	if (!self.readCheckCfg().chk_orphans) return;
+	// v2.0.39: подчистка сирот выполняется по кнопке проверки станций
+	// (checkExisting), настройка «Автоочистка сирот» упразднена вместе
+	// с секцией «Обслуживание списков»; возвращает число убранных записей
 	const now = Date.now();
 	if (self._lastSweep && now - self._lastSweep < 60000) return;
 	if (!Array.isArray(stations) || !stations.length) {
@@ -1443,6 +1437,7 @@ RadioForMe.prototype.sweepOrphans = function (stations) {
 		return;
 	}
 	self._lastSweep = now;
+	let removedTotal = 0;
 	try {
 		const native = {};
 		(Array.isArray(stations) ? stations : []).forEach(function (s) {
@@ -1487,6 +1482,7 @@ RadioForMe.prototype.sweepOrphans = function (stations) {
 					});
 				}
 				fs.writeFileSync(STATIONS_FILE, JSON.stringify(lab, null, 2) + '\n');
+				removedTotal += removedLab.length;
 				self.logger.info('[radio-for-me] автоподчистка: убрано записей из библиотеки: ' + removedLab.length);
 			}
 		}
@@ -1520,6 +1516,7 @@ RadioForMe.prototype.sweepOrphans = function (stations) {
 				return false;
 			});
 			if (data.stations.length !== before) {
+				removedTotal += before - data.stations.length;
 				fs.writeFileSync(DATA_FILE, JSON.stringify(data, null, 2) + '\n');
 				self.logger.info('[radio-for-me] автоподчистка: убрано записей из расширенных данных: ' + (before - data.stations.length));
 			}
@@ -1527,6 +1524,7 @@ RadioForMe.prototype.sweepOrphans = function (stations) {
 	} catch (e) {
 		self.logger.error('[radio-for-me] sweepOrphans: ' + e.message);
 	}
+	return removedTotal;
 };
 
 // v1.7.2: === Автопроверка станций ===
@@ -2197,7 +2195,9 @@ RadioForMe.prototype.tapFilterReplaceItems = function (data, name) {
 		self._tapPointers = self._tapPointers || {};
 		if (sameStation) {
 			if (chain.length < 2) {
+				// v2.0.39: тост вместо молчаливой строки в журнале
 				self.logger.info('[radio-for-me] тап: резервов нет — ' + (rec.name || uri));
+				self.toast('info', tStr('Резервов нет: ') + (rec.name || uri));
 				continue;
 			}
 			if (self._tapBusy) {
@@ -2401,7 +2401,7 @@ RadioForMe.prototype.listRoot = function () {
 	const self = this;
 	return this.getNativeStations().then(function (stations) {
 		try {
-			self.sweepOrphans(stations);
+			// v2.0.39: подчистка сирот переехала в проверку станций (checkExisting)
 			const data = self.loadData();
 			const counts = {};
 			stations.forEach(function (s) {
@@ -2460,7 +2460,7 @@ RadioForMe.prototype.listCategory = function (curUri) {
 	const catId = curUri.split('/').pop();
 	return this.getNativeStations().then(function (stations) {
 		try {
-			self.sweepOrphans(stations);
+			// v2.0.39: подчистка сирот переехала в проверку станций (checkExisting)
 			const data = self.loadData();
 			let cat = null;
 			data.categories.forEach(function (c) { if (c.id === catId) cat = c; });
@@ -3040,6 +3040,11 @@ RadioForMe.prototype.checkExisting = function () {
 
 		const data = readDataFile();
 
+		// v2.0.39: автоочистка осиротевших привязок — привязана к этой кнопке:
+		// перед проверкой выметаются следы станций, которых нет в «Мои веб-радио»
+		// (карантин и резервы живых станций не трогаются)
+		const swept = self.sweepOrphans(current) || 0;
+
 		// dataMap: любой адрес (первичный или резерв) ведёт к записи
 		const dataMap = {};
 		for (const r of data.stations) {
@@ -3171,6 +3176,8 @@ RadioForMe.prototype.checkExisting = function () {
 					summary += tStr(' В ИЗОЛЯТОР переведено: ') + deadItems.length + briefNames(deadItems.map(function (i) { return i.name || i.uri; }));
 				}
 				summary += tStr(' Всего в ИЗОЛЯТОРЕ: ') + finalQuar + '.';
+				// v2.0.39: отчёт о подчистке сирот — кнопка отвечает за оба дела
+				if (swept) summary += ' ' + tStr('Очищено привязок: ') + swept + '.';
 				if (synced) summary += tStr(' Библиотека обновлена: изменений ') + synced + '.';
 				// Итог сохраняется в расширенные данные — его можно прочитать
 				// в секции «О плагине» настроек, тост в интерфейсе недолговечен
