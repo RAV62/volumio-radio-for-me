@@ -153,6 +153,9 @@
 // «Мои веб-радио») удаляет запись целиком; живые станции под защитой
 // v2.0.45: streamKey — http/https одного адреса считаются одним потоком:
 // импорт, слияние, удаление дубликатов, ИЗОЛЯТОР
+// v2.0.46: при удалении дубликатов остаётся первая (старая) запись —
+// с привязками категории и логотипа; уникальные резервные потоки поздних
+// дублей переносятся в выжившую (импорт и «Удаление дубликатов»)
 
 'use strict';
 
@@ -168,7 +171,7 @@ const IMAGES_DIR = path.join(__dirname, 'images');
 const LOGO_EXTS = ['png', 'ico', 'svg', 'jpg', 'gif'];
 
 // v1.7.0: версия и дата релиза — показываются в секции «О плагине»
-	const PLUGIN_VERSION = 'v2.0.45'; // v2.0.45: streamKey — сравнение адресов без схемы http/https и без учёта регистра: http и https одного адреса — один поток (импорт, слияние, дубликаты, ИЗОЛЯТОР)
+	const PLUGIN_VERSION = 'v2.0.46'; // v2.0.46: при удалении дубликатов остаётся первая (старая) запись с привязками; уникальные резервы поздних дублей переносятся в выжившую
 const PLUGIN_RELEASE_DATE = '2026-12-09';
 // ---------- i18n (v2.0): русский и английский ----------
 // Словарь — в lang-en.js; переводятся только точные совпадения строк,
@@ -226,7 +229,9 @@ const R_EN_PREFIX = [['Ошибка: ', 'Error: '], ['Файл не читает
 	['Первичный адрес сменён на: ', 'Primary address changed to: '],
 	['. Бывший первичный остался резервом', '. The former primary is kept as a backup'],
 	// v2.0.44: удаление осиротевшей станции целиком
-	['Станция удалена целиком: ', 'Station fully deleted: ']];
+	['Станция удалена целиком: ', 'Station fully deleted: '],
+	// v2.0.46: перенос резервов при удалении дублей
+	['. Резервов перенесено: ', '. Backups transferred: ']];
 const SUM_RULES = [
 	['простое после загрузки', 'idle after boot'],
 	['тишина после останова', 'silence after stop'],
@@ -2921,21 +2926,34 @@ RadioForMe.prototype.savePlaylist = function (data) {
 		// уже собранные резервы (g.alternates копируется, а не теряется)
 		const all = groupAlternates(grouped(normalRaw).concat(flagged));
 
-		// Дубликаты по любому адресу группы: оставляем последнюю запись.
-		// Совпадение хотя бы по одному адресу — значит, станция та же
-		const seenUri = {};
+		// Дубликаты по любому адресу группы: остаётся ПЕРВАЯ (старая) запись —
+		// у неё привязки категории и логотипа. Поздние дубли пропускаются,
+		// их уникальные потоки переносятся в выжившую запись (v2.0.46)
+		const keptBy = {};
 		const unique = [];
 		let dupCount = 0;
-		for (let i = all.length - 1; i >= 0; i--) {
-			const s = all[i];
+		for (const s of all) {
 			const uris = [s.uri].concat(s.alternates || []);
-			let dup = false;
+			let surv = null;
 			for (const u of uris) {
-				if (seenUri[self.streamKey(u)]) { dup = true; break; }
+				const k = self.streamKey(u);
+				if (k && keptBy[k]) { surv = keptBy[k]; break; }
 			}
-			if (dup) { dupCount++; continue; }
-			for (const u of uris) seenUri[self.streamKey(u)] = true;
-			unique.unshift(s);
+			if (surv) {
+				dupCount++;
+				if (!surv.category && s.category) surv.category = s.category;
+				if (!surv.origCategory && s.origCategory) surv.origCategory = s.origCategory;
+				for (const u of uris) {
+					const k = self.streamKey(u);
+					if (!k || keptBy[k]) continue;
+					if (!Array.isArray(surv.alternates)) surv.alternates = [];
+					if (!surv.alternates.some(function (a) { return self.streamKey(a) === k; })) surv.alternates.push(u);
+					keptBy[k] = surv;
+				}
+				continue;
+			}
+			for (const u of uris) keptBy[self.streamKey(u)] = s;
+			unique.push(s);
 		}
 
 		if (!unique.length) {
@@ -3549,10 +3567,14 @@ RadioForMe.prototype.restoreQuarantine = function () {
 };
 
 // === Удаление дубликатов ===
-// Строгое сравнение по точному uri (после trim): для каждого URL остаётся
-// последняя запись. Категория ИЗОЛЯТОР — обычная категория, её станции
-// участвуют на общих основаниях. Ничего по подстрокам не ищем —
-// в тройняшки-FLAC не путаемся.
+// Сравнение по streamKey (без схемы http/https и без учёта регистра):
+// для каждой группы остаётся ПЕРВАЯ (старая) запись — с ней остаются
+// привязки категории и логотипа (v2.0.46). Уникальные резервные потоки
+// поздних дублей переносятся в выжившую запись вместе с карантинными
+// пометками, после чего записи данных дублей вычищаются штатным
+// purgeStationData. ИЗОЛЯТОР — обычная категория, её станции участвуют
+// на общих основаниях. Ничего по подстрокам не ищем — в тройняшки-FLAC
+// не путаемся.
 
 RadioForMe.prototype.removeDuplicates = function () {
 	const self = this;
@@ -3568,10 +3590,98 @@ RadioForMe.prototype.removeDuplicates = function () {
 			return;
 		}
 
-		const last = {};
-		current.forEach(function (s, i) { last[self.streamKey(s.uri)] = i; });
-		const out = current.filter(function (s, i) { return last[self.streamKey(s.uri)] === i; });
+		// Группы по любому адресу: выживший — первая запись группы
+		const groups = {};
+		const keepIdx = new Set();
+		for (let i = 0; i < current.length; i++) {
+			const s = current[i];
+			if (!s || !s.uri) { keepIdx.add(i); continue; }
+			const uris = [s.uri].concat(Array.isArray(s.alternates) ? s.alternates : []);
+			let key = null;
+			for (const u of uris) {
+				const k = self.streamKey(u);
+				if (k && groups[k]) { key = k; break; }
+			}
+			if (!key) {
+				key = self.streamKey(s.uri);
+				groups[key] = { survivor: i, donors: [] };
+			} else {
+				groups[key].donors.push(i);
+			}
+		}
+		const out = current.filter(function (s, i) { return keepIdx.has(i); });
 		const removed = current.length - out.length;
+
+		let transferred = 0;
+		if (removed) {
+			const data = readDataFile();
+			// записи данных: по точному uri и по streamKey любого адреса
+			const exactMap = {};
+			const keyMap = {};
+			for (const r of data.stations) {
+				if (!r || !r.uri) continue;
+				const uris = [String(r.uri).trim()].concat(Array.isArray(r.alternates) ? r.alternates : []);
+				for (const u of uris) {
+					const t = String(u).trim();
+					if (t && exactMap[t] === undefined) exactMap[t] = r;
+					const k = self.streamKey(t);
+					if (k && keyMap[k] === undefined) keyMap[k] = r;
+				}
+			}
+			const recOf = function (e) {
+				return exactMap[String(e.uri).trim()] || keyMap[self.streamKey(e.uri)] || null;
+			};
+			for (const key of Object.keys(groups)) {
+				const g = groups[key];
+				if (!g.donors.length) continue;
+				const surv = current[g.survivor];
+				const survRec = recOf(surv);
+				if (!survRec) continue;
+				const survKeys = new Set();
+				const survUris = [surv.uri].concat(Array.isArray(surv.alternates) ? surv.alternates : []);
+				for (const u of survUris) survKeys.add(self.streamKey(u));
+				if (Array.isArray(survRec.alternates)) for (const a of survRec.alternates) survKeys.add(self.streamKey(a));
+				if (!survRec.deadStreams || typeof survRec.deadStreams !== 'object') survRec.deadStreams = {};
+				for (const di of g.donors) {
+					const donor = current[di];
+					if (!donor || !donor.uri) continue;
+					const donorRec = recOf(donor);
+					if (donorRec && donorRec !== survRec) {
+						// привязки, которых у выжившего нет
+						if (!survRec.category && donorRec.category) survRec.category = donorRec.category;
+						if (!survRec.logo && donorRec.logo) survRec.logo = donorRec.logo;
+						if (!survRec.catlogo && donorRec.catlogo) survRec.catlogo = donorRec.catlogo;
+					}
+					// уникальные потоки донора — в выжившего (с пометками карантина)
+					const dUris = [donor.uri].concat(Array.isArray(donor.alternates) ? donor.alternates : []);
+					for (const u of dUris) {
+						const t = String(u).trim();
+						const k = self.streamKey(t);
+						if (!k || survKeys.has(k)) continue;
+						survKeys.add(k);
+						if (!Array.isArray(survRec.alternates)) survRec.alternates = [];
+						survRec.alternates.push(t);
+						transferred++;
+						const mark = donorRec && donorRec.deadStreams && donorRec.deadStreams[t];
+						if (mark) survRec.deadStreams[t] = mark;
+					}
+				}
+			}
+			writeDataFile(data);
+			// доноры вычищаются штатно: записи данных, логотипы, привязки
+			const purgeUris = [];
+			for (const key of Object.keys(groups)) {
+				for (const di of groups[key].donors) {
+					const d = current[di];
+					if (d && d.uri) purgeUris.push(String(d.uri).trim());
+				}
+			}
+			if (purgeUris.length) {
+				try { self.purgeStationData(purgeUris); } catch (e) {
+					self.logger.error('[radio-for-me] purgeStationData: ' + e.message);
+				}
+			}
+		}
 
 		fs.writeFileSync(FAVOURITES_FILE + '.dedup.bak', JSON.stringify(current, null, 2) + '\n');
 		const tmp = FAVOURITES_FILE + '.tmp';
@@ -3581,7 +3691,8 @@ RadioForMe.prototype.removeDuplicates = function () {
 
 		if (removed) {
 			self.commandRouter.pushToastMessage('success', tStr('Удаление дубликатов'),
-				tStr('Было: ') + current.length + tStr('. Удалено дублей: ') + removed + tStr('. Осталось: ') + out.length, null, 86400000);
+				tStr('Было: ') + current.length + tStr('. Удалено дублей: ') + removed + tStr('. Осталось: ') + out.length +
+				(transferred ? tStr('. Резервов перенесено: ') + transferred : ''), null, 86400000);
 		} else {
 			self.commandRouter.pushToastMessage('success', tStr('Удаление дубликатов'),
 				tStr('Дубликатов не найдено — все ') + out.length + tStr(' станций уникальны'), null, 86400000);
